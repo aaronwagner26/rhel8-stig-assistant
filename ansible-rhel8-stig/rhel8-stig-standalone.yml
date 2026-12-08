@@ -1332,6 +1332,7 @@
 
 - name: Confirm pending host reboots
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  strategy: linear
   gather_facts: false
   become: false
   vars:
@@ -1375,6 +1376,7 @@
 
 - name: Reboot approved hosts one at a time
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  strategy: linear
   gather_facts: false
   become: true
   serial: 1
