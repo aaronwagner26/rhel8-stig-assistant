@@ -432,6 +432,14 @@
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
 
+            - name: Report any fapolicyd preflight or activation failure
+              ansible.builtin.debug:
+                msg: "{{ item.key }} — {{ item.value }}"
+              loop: "{{ stig_fapolicyd_result.result | dict2items }}"
+              loop_control:
+                label: "{{ item.key }}"
+              when: item.value.startswith('Review required.')
+
     - name: Apply selected identity controls
       tags: [auth]
       block:
@@ -2758,6 +2766,112 @@
                 return changed, ("Audit file forwarding configured. Verify SELinux access, network delivery, rotation and a matching event at the collector.", False)
 
 
+            def fapolicyd_boot_state(module, service):
+                _, state, _ = module.run_command(["systemctl", "is-enabled", service], environ_update={"LC_ALL": "C"})
+                return state.strip()
+
+
+            def fapolicyd_activation_detail(module, service, failure):
+                """Keep the initiating failure and its journal lines before attempting recovery."""
+                detail = [str(failure)]
+                _, output, error = module.run_command(
+                    ["systemctl", "status", "--no-pager", "--full", "--lines=0", service],
+                    environ_update={"LC_ALL": "C"},
+                )
+                status = (output or error).strip()
+                if status:
+                    detail.append("Unit status:\n" + status[:1600])
+                journal = module.get_bin_path("journalctl")
+                if journal:
+                    code, output, _ = module.run_command(
+                        [journal, "--boot", "--unit", service, "--lines=20", "--no-pager", "--output=cat"],
+                        environ_update={"LC_ALL": "C"},
+                    )
+                    if not code and output.strip():
+                        detail.append("Recent service journal:\n" + output.strip()[-3600:])
+                return "\n".join(detail)
+
+
+            def fapolicyd_enable_service(module, cli, service, running, boot_state, permissive):
+                if running and boot_state == "enabled":
+                    return False, "fapolicyd is enabled and active."
+                if boot_state not in ("enabled", "enabled-runtime", "disabled"):
+                    return False, "Review fapolicyd unit enablement before activation: {}.".format(boot_state or "unknown")
+                if not running and not permissive:
+                    return False, "Stage permissive = 1 before starting an inactive daemon, then exercise representative workloads."
+                try:
+                    command(module, [cli, "--check-config"])
+                except ValueError as failure:
+                    return False, "Review required. fapolicyd configuration preflight failed: {}".format(failure)
+                if module.check_mode:
+                    return True, "Would ensure fapolicyd is running and enabled at boot."
+
+                enable_attempted = False
+                try:
+                    if not running:
+                        command(module, ["systemctl", "start", service])
+                        if not active(module, service):
+                            raise ValueError("fapolicyd did not remain active after startup")
+                    if boot_state != "enabled":
+                        enable_attempted = True
+                        command(module, ["systemctl", "enable", service])
+                        if fapolicyd_boot_state(module, service) != "enabled":
+                            raise ValueError("Persistent fapolicyd enablement could not be verified")
+                except (ValueError, OSError) as failure:
+                    detail = fapolicyd_activation_detail(module, service, failure)
+                    recovery_errors = []
+                    if enable_attempted:
+                        try:
+                            if fapolicyd_boot_state(module, service) != boot_state:
+                                command(module, ["systemctl", "disable", service])
+                                if boot_state == "enabled-runtime":
+                                    command(module, ["systemctl", "--runtime", "enable", service])
+                                if fapolicyd_boot_state(module, service) != boot_state:
+                                    raise ValueError("Original fapolicyd boot enablement could not be restored")
+                        except (ValueError, OSError) as recovery:
+                            recovery_errors.append(str(recovery))
+                    if not running and active(module, service):
+                        try:
+                            command(module, ["systemctl", "stop", service])
+                            if active(module, service):
+                                raise ValueError("fapolicyd is still active after rollback")
+                        except (ValueError, OSError) as recovery:
+                            recovery_errors.append(str(recovery))
+                    if recovery_errors:
+                        raise ValueError("{}\nfapolicyd rollback failed: {}".format(detail, "; ".join(recovery_errors))) from failure
+                    return False, "Review required. fapolicyd service activation failed.\n" + detail
+                return True, "fapolicyd is active and persistently enabled."
+
+
+            def fapolicyd_enforce_policy(module, cli, service, config, old, backups):
+                content = update_setting(old, r"permissive\s*=", "permissive = 0")
+                changed = write(module, config, content, 0o640, backups)
+                if module.check_mode:
+                    return changed, "Would ensure the persistent enforcing configuration. Verify approved workload executions."
+                if not changed:
+                    return False, "fapolicyd is active with an enforcing configuration on disk. Verify live policy and approved workloads."
+
+                restart_attempted = False
+                try:
+                    command(module, [cli, "--check-config"])
+                    restart_attempted = True
+                    command(module, ["systemctl", "restart", service])
+                    if not active(module, service):
+                        raise ValueError("fapolicyd did not remain active after restarting with the enforcing configuration")
+                except (OSError, ValueError) as failure:
+                    detail = fapolicyd_activation_detail(module, service, failure) if restart_attempted else str(failure)
+                    try:
+                        restore(module, config, old, True)
+                        if restart_attempted:
+                            command(module, ["systemctl", "restart", service])
+                            if not active(module, service):
+                                raise ValueError("fapolicyd did not stay active after restoring the previous policy")
+                    except (OSError, ValueError) as recovery:
+                        raise ValueError("{}\nfapolicyd rollback failed: {}".format(detail, recovery)) from failure
+                    return False, "Review required. The enforcing change was rolled back.\n" + detail
+                return True, "fapolicyd restarted with the enforcing configuration. Verify approved workload executions."
+
+
             def fapolicyd(module, backups):
                 enable = module.params["enable_fapolicyd"]
                 enforce = module.params["enforce_fapolicyd"]
@@ -2777,7 +2891,7 @@
                 permissive = values == ["1"]
                 service = "fapolicyd.service"
                 running = active(module, service)
-                enabled = module.run_command(["systemctl", "is-enabled", "--quiet", service])[0] == 0
+                boot_state = fapolicyd_boot_state(module, service)
                 changed = False
                 if enforce:
                     compiled = "/etc/fapolicyd/compiled.rules"
@@ -2792,38 +2906,24 @@
                         results["V-244546"] = "Requires a reviewed compiled policy with a final deny-all rule and no unconditional allow-all."
                     elif not running:
                         results["V-244546"] = "Start fapolicyd with its reviewed permissive configuration, test the host, then enable enforcement."
+                    elif boot_state in ("masked", "masked-runtime"):
+                        results["V-244546"] = "Review the masked fapolicyd unit before changing the running policy."
                     else:
                         # Read-only validation on versions with compiled.rules and fagenrules.
-                        code, output, error = module.run_command(["fagenrules", "--check"], environ_update={"LC_ALL": "C"})
-                        if code or not re.search(r"no change", output + error, re.I):
-                            results["V-244546"] = "Compiled rules could not be confirmed current. Regenerate them from the reviewed rules.d sources."
+                        fagenrules = module.get_bin_path("fagenrules")
+                        if not fagenrules:
+                            results["V-244546"] = "fagenrules is unavailable. Verify the authoritative fapolicyd policy."
                         else:
-                            content = update_setting(old, r"permissive\s*=", "permissive = 0")
-                            changed = write(module, config, content, 0o640, backups)
-                            if changed and not module.check_mode:
-                                try:
-                                    command(module, [cli, "--check-config"])
-                                    command(module, ["systemctl", "restart", service])
-                                    if not active(module, service):
-                                        raise ValueError("fapolicyd did not remain active")
-                                except ValueError:
-                                    restore(module, config, old, True)
-                                    command(module, ["systemctl", "restart", service])
-                                    raise
-                            results["V-244546"] = "Enforcement and terminal deny staged; verify policy and allowed workload executions." if module.check_mode else "Active service has enforcing configuration and a reviewed terminal deny rule; validate approved workloads."
+                            code, output, error = module.run_command([fagenrules, "--check"], environ_update={"LC_ALL": "C"})
+                            if code or not re.search(r"no change", output + error, re.I):
+                                details = (error or output).strip()
+                                results["V-244546"] = ("Compiled rules could not be confirmed current. Review the fapolicyd rule sources."
+                                                       + ("\n" + details[:1000] if details else ""))
+                            else:
+                                changed, results["V-244546"] = fapolicyd_enforce_policy(module, cli, service, config, old, backups)
                 if enable:
-                    if not running and not permissive:
-                        results["V-244545"] = "Stage permissive = 1 before starting an inactive daemon, then exercise representative workloads."
-                    elif not (running and enabled):
-                        command(module, [cli, "--check-config"])
-                        if not module.check_mode:
-                            command(module, ["systemctl", "enable", "--now", service])
-                            if not active(module, service):
-                                raise ValueError("fapolicyd did not remain active")
-                        changed = True
-                        results["V-244545"] = "fapolicyd enabled and started." if not module.check_mode else "Would enable and start fapolicyd."
-                    else:
-                        results["V-244545"] = "fapolicyd is enabled and active."
+                    enabled, results["V-244545"] = fapolicyd_enable_service(module, cli, service, running, boot_state, permissive)
+                    changed = changed or enabled
                 return changed, (results, False)
 
 
@@ -4518,7 +4618,8 @@
         _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
         _stig_excluded_ids: >-
           {{ (_stig_skip_tags | map('upper') | list) +
-             (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) }}
+             (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) +
+             (['V-244545', 'V-244546'] if 'fapolicyd' in _stig_skip_tags else []) }}
         _stig_enabled_ids: >-
           {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
       tags: [always]

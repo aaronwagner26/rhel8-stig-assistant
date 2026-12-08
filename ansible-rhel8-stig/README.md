@@ -43,6 +43,19 @@ Append `--skip-tags network` to your existing command to skip the network group,
 
 To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over checklist selection. Leave the `always` tag available for initialization and checklist processing. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
 
+## Troubleshoot fapolicyd activation
+
+The playbook starts and verifies an inactive fapolicyd service before enabling it at boot. If startup or an enforcement restart fails, it reports the recent service journal and rolls back the changes from that attempt where possible. A successful rollback allows other findings to run. A failed rollback stops the play and reports both errors.
+
+To finish the rest of a run while you investigate, add `--skip-tags fapolicyd`. To see the service's original failure and check its configuration on the affected host, run:
+
+```bash
+sudo journalctl -u fapolicyd.service -b -n 40 --no-pager
+sudo fapolicyd-cli --check-config
+```
+
+If an earlier run failed while enabling the service, check its current boot setting with `systemctl is-enabled fapolicyd.service` before changing that setting. [Red Hat application allowlisting and troubleshooting guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/security_hardening/assembly_blocking-and-allowing-applications-using-fapolicyd_security-hardening)
+
 ## Choose controls and activate changes
 
 For a run without a checklist, edit the `stig_enabled` booleans in [switches.yml](switches.yml) or at the top of the standalone playbook. Review the inputs immediately below the switches and in the findings list. A false switch skips the control on that run. Undoing an earlier change requires restoring its configuration. Use separate limited runs for hosts with different approved values. The play-level variables take precedence over ordinary inventory variables for switches and site inputs. To supply a separate complete configuration file, pass `-e @site-switches.yml` with the same map and variable names.

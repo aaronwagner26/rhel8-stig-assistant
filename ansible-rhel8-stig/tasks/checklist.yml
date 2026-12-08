@@ -97,7 +97,8 @@
     _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
     _stig_excluded_ids: >-
       {{ (_stig_skip_tags | map('upper') | list) +
-         (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) }}
+         (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) +
+         (['V-244545', 'V-244546'] if 'fapolicyd' in _stig_skip_tags else []) }}
     _stig_enabled_ids: >-
       {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
   tags: [always]

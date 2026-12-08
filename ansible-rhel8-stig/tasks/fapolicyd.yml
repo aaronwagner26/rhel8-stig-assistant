@@ -14,3 +14,11 @@
     - name: Record fapolicyd results
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
+
+    - name: Report any fapolicyd preflight or activation failure
+      ansible.builtin.debug:
+        msg: "{{ item.key }} — {{ item.value }}"
+      loop: "{{ stig_fapolicyd_result.result | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: item.value.startswith('Review required.')
