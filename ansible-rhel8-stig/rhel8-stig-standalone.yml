@@ -1,14 +1,15 @@
 # Standalone RHEL 8 STIG V2R9 remediation playbook
 # Edit the finding switches and site inputs below.
+# The default target is all inventory hosts. Use --limit for a mixed inventory.
 # Existing inventory: ansible-playbook -i INVENTORY rhel8-stig-standalone.yml --limit TARGET --check
-# Inline IP: ansible-playbook -i 'TARGET_IP,' rhel8-stig-standalone.yml -e stig_targets=all --check
+# Inline IP: ansible-playbook -i 'TARGET_IP,' rhel8-stig-standalone.yml --check
 # Requires an Ansible controller with Python and a target Python supported by your ansible-core.
 # The verified embedded role is staged automatically on the controller. No role install is required.
 # Review per-finding prerequisites at:
 # https://github.com/aaronwagner26/rhel8-stig-assistant/blob/main/ansible-rhel8-stig/FINDINGS.md
 ---
 - name: Remediate selected RHEL 8 STIG findings
-  hosts: "{{ stig_targets | default('rhel8') }}"
+  hosts: "{{ stig_targets | default('all') }}"
   become: true
   gather_facts: true
   serial: 1

@@ -1,0 +1,3084 @@
+# Standalone RHEL 8 STIG V2R9 remediation playbook
+# Edit the finding switches and site inputs below.
+# The default target is all inventory hosts. Use --limit for a mixed inventory.
+# Existing inventory: ansible-playbook -i INVENTORY rhel8-stig-standalone-readable.yml --limit TARGET --check
+# Inline IP: ansible-playbook -i 'TARGET_IP,' rhel8-stig-standalone-readable.yml --check
+# Requires an Ansible controller with Python and a target Python supported by your ansible-core.
+# The tasks and handlers are standard YAML. Review the Python helpers at the end.
+# Ansible stages the helpers temporarily on the controller and removes them after the last target.
+# Review per-finding prerequisites at:
+# https://github.com/aaronwagner26/rhel8-stig-assistant/blob/main/ansible-rhel8-stig/FINDINGS.md
+---
+- name: Remediate selected RHEL 8 STIG findings
+  hosts: "{{ stig_targets | default('all') }}"
+  become: true
+  gather_facts: true
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    # Change these switches to true or false for each run. Review the prerequisites before enabling a finding.
+    stig_enabled:
+      V-230224: false  # Encryption review only
+      V-244541: false  # PAM password-auth null passwords
+      V-268322: false  # PAM system-auth null passwords
+      V-230251: false  # SSH server MACs
+      V-230252: false  # SSH server ciphers
+      V-230264: false  # Repository signature verification
+      V-272482: false  # SSH client MACs
+      V-272483: false  # SSH client ciphers
+      V-288829: false  # OpenSSL cryptographic policy
+      V-230329: false  # GDM automatic or timed login
+      V-230530: true   # GNOME Ctrl-Alt-Delete binding
+      V-230233: true   # Shadow password hashing rounds
+      V-230279: false  # Kernel init_on_free
+      V-230301: false  # nodev on reviewed mounts
+      V-230479: false  # Offload audit records
+      V-230503: false  # USB mass storage
+      V-244546: false  # fapolicyd enforcement
+      V-257258: false  # systemd-logind timeout
+      V-272484: false  # SELinux sudo role and type review
+      V-274877: false  # Privileged cron audit watches
+      V-279929: false  # Interactive shell timeout
+      V-230287: true   # SSH private host key modes
+      V-230376: false  # SSSD cached credentials
+      V-244528: false  # SSH GSSAPI
+      V-244533: false  # PAM system-auth faillock
+      V-244534: false  # PAM password-auth faillock
+      V-230271: false  # sudo password authentication
+      V-230229: false  # PKI chain validation
+      V-230274: false  # Certificate revocation checks
+      V-230372: false  # Smart card authentication
+      V-230471: true   # Audit configuration file modes
+      V-230484: false  # Approved time sources
+      V-230504: false  # Firewall deny-by-default review
+      V-251713: false  # PAM password complexity
+      V-288831: false  # useradd auditing
+      V-230327: false  # Group ownership reconciliation
+      V-244544: true   # Verify firewalld and apply reviewed activation
+      V-230326: false  # User ownership reconciliation
+      V-250317: false  # IPv4 forwarding
+      V-230243: false  # Sticky bit on public directories
+      V-244531: false  # Interactive home file modes
+      V-230257: false  # System command modes
+      V-244545: false  # Enable fapolicyd
+
+    stig_backup: true
+    stig_allow_reboot: false
+    stig_reboot_timeout: 900
+
+    # Use actual repository file paths. Generated repositories stay under their source owner.
+    stig_repo_files: []
+    # Satellite/RHSM is one possible source owner for redhat.repo.
+
+    # Used by V-230479. Choose the local audit file, an approved collector IP or DNS
+    # name, and a TCP port. The collector must receive and retain a verification event.
+    # This transport is plaintext. Use only on an approved protected network.
+    stig_audit_collector: ""
+    stig_audit_collector_port: 514
+    stig_audit_plain_tcp_approved: false
+    stig_audit_log_path: /var/log/audit/audit.log
+
+    # Set only for a documented cloud exception with ClientAliveInterval configured.
+    stig_logind_cloud_exception: false
+
+    # Stage vendor rules and test the workload and Ansible in permissive mode first.
+    stig_fapolicyd_enforcement_reviewed: false
+
+    # Storage
+    stig_nodev_mounts: []
+    stig_owner_repairs: {}
+    stig_group_repairs: {}
+    stig_storage_sample_limit: 15
+    stig_usb_rebuild_initramfs: false
+
+    # Network
+    stig_ntp_servers: []
+    stig_ipv4_router: false
+    stig_firewalld_start_reviewed: false
+
+    # Authentication
+    stig_sssd_smartcard_ready: false
+    stig_sssd_ca_source: ""
+    stig_sudo_password_access_verified: false
+    stig_sudo_rewrite_paths: []
+
+    _stig_staged_dir: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
+
+  tasks:
+    - name: Validate repositories and configure selected OS controls
+      tags: [platform]
+      block:
+        - name: Configure the reviewed repository and platform settings
+          action: stig_rhel8_platform
+          args:
+            action: "{{ item.action }}"
+            backup: "{{ stig_backup }}"
+            version: "{{ ansible_facts.distribution_version }}"
+            architecture: "{{ ansible_facts.architecture }}"
+            repo_files: "{{ stig_repo_files }}"
+            cloud_exception: "{{ stig_logind_cloud_exception }}"
+          register: stig_platform_results
+          loop:
+            - { id: V-230264, action: repositories }
+            - { id: V-230329, action: gdm }
+            - { id: V-230233, action: shadow }
+            - { id: V-230279, action: kernel }
+            - { id: V-279929, action: tmout }
+          loop_control:
+            label: "{{ item.id }}"
+          when: stig_enabled[item.id] | bool
+
+        - name: Record platform results
+          ansible.builtin.set_fact:
+            stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
+            stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
+          loop: "{{ stig_platform_results.results }}"
+          loop_control:
+            label: "{{ item.item.id }}"
+          when: not item.skipped | default(false)
+
+        - name: List platform configuration backups
+          ansible.builtin.debug:
+            var: item.backup_files
+          loop: "{{ stig_platform_results.results }}"
+          loop_control:
+            label: "{{ item.item.id }}"
+          when: item.backup_files | default([]) | length > 0
+
+        - name: Disable the GNOME Ctrl-Alt-Delete logout binding
+          when: stig_enabled['V-230530'] | bool
+          block:
+            - name: Set the persistent dconf binding and lock
+              action: stig_rhel8_platform
+              args:
+                action: cad
+                backup: "{{ stig_backup }}"
+                architecture: "{{ ansible_facts.architecture }}"
+              register: stig_cad_result
+              notify: Compile dconf databases
+
+            - name: Record the GNOME key binding result
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
+
+        - name: Enforce the logind idle session timeout
+          when: stig_enabled['V-257258'] | bool
+          block:
+            - name: Set the persistent logind idle session timeout
+              action: stig_rhel8_platform
+              args:
+                action: logind
+                backup: "{{ stig_backup }}"
+                version: "{{ ansible_facts.distribution_version }}"
+                cloud_exception: "{{ stig_logind_cloud_exception }}"
+              register: stig_logind_result
+              notify: Restart systemd-logind
+
+            - name: Record the logind result
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"
+
+    - name: Configure auditing before application allowlisting
+      tags: [audit]
+      block:
+        - name: Maintain persistent audit watches and useradd rules
+          when: (stig_enabled['V-274877'] | bool) or (stig_enabled['V-288831'] | bool)
+          block:
+            - name: Stage audit rules and load them if the live policy permits it
+              action: stig_rhel8_platform
+              args:
+                action: audit
+                backup: "{{ stig_backup }}"
+                audit_cron: "{{ stig_enabled['V-274877'] }}"
+                audit_useradd: "{{ stig_enabled['V-288831'] }}"
+              register: stig_audit_rules
+
+            - name: Record audit rule results
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
+                stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
+
+        - name: Restrict access to audit configuration
+          when: stig_enabled['V-230471'] | bool
+          block:
+            - name: Remove audit file permission bits outside 0600
+              action: stig_rhel8_platform
+              args:
+                action: audit_modes
+              register: stig_audit_files
+
+            - name: Record audit configuration permission results
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
+
+        - name: Forward audit records to a reviewed collector
+          when: stig_enabled['V-230479'] | bool
+          block:
+            - name: Configure, validate and activate the audit forwarding input
+              action: stig_rhel8_platform
+              args:
+                action: audit_forwarding
+                backup: "{{ stig_backup }}"
+                collector: "{{ stig_audit_collector }}"
+                collector_port: "{{ stig_audit_collector_port }}"
+                audit_log_path: "{{ stig_audit_log_path }}"
+                plain_tcp_approved: "{{ stig_audit_plain_tcp_approved }}"
+              register: stig_audit_forwarding
+
+            - name: Record the audit forwarding result
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"
+
+    - name: Apply selected storage and file controls
+      tags: [storage]
+      block:
+        - name: Report disk encryption evidence required for V-230224
+          ansible.builtin.set_fact:
+            stig_status: >-
+              {{ stig_status | combine({'V-230224': 'Manual remediation. Review LUKS coverage and approved hypervisor, array, or data-level encryption evidence. Plan any conversion with verified backups, console access, and a recovery procedure.'}) }}
+          when: stig_enabled['V-230224'] | bool
+
+        - name: Run selected storage and filesystem controls
+          when: stig_selected_storage_rules | length > 0
+          vars:
+            stig_storage_rules:
+              - V-230301
+              - V-230503
+              - V-230287
+              - V-230326
+              - V-230327
+              - V-230243
+              - V-244531
+              - V-230257
+            stig_selected_storage_rules: >-
+              {{ stig_enabled | dict2items | selectattr('key', 'in', stig_storage_rules)
+                 | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+          block:
+            - name: Inspect or remediate selected storage controls on the target
+              ansible.builtin.script:
+                cmd: >-
+                  {{ (_stig_staged_dir ~ '/files/storage_remediate.py') | quote }}
+                  {{ {'enabled': stig_selected_storage_rules,
+                      'dry_run': ansible_check_mode | bool,
+                      'backup': stig_backup | bool,
+                      'nodev_mounts': stig_nodev_mounts | default([]),
+                      'owner_repairs': stig_owner_repairs | default({}),
+                      'group_repairs': stig_group_repairs | default({}),
+                      'sample_limit': stig_storage_sample_limit | default(15) | int,
+                      'usb_rebuild': stig_usb_rebuild_initramfs | default(false) | bool}
+                     | to_json | quote }}
+                executable: "{{ ansible_facts.python.executable }}"
+              check_mode: false
+              register: stig_storage_execution
+              changed_when: >-
+                stig_storage_execution.rc | default(1) == 0
+                and (stig_storage_execution.stdout | from_json).changed
+
+            - name: Decode storage results
+              ansible.builtin.set_fact:
+                stig_storage_result: "{{ stig_storage_execution.stdout | from_json }}"
+
+            - name: Record per-control storage results and bounded samples
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({storage_control.key: storage_control.value.status ~ '. ' ~ (storage_control.value.detail | to_json) ~ ((' Backup: ' ~ storage_control.value.backup) if (storage_control.value.backup | default('')) else '')}) }}"
+              loop: "{{ stig_storage_result.controls | dict2items }}"
+              loop_control:
+                loop_var: storage_control
+                label: "{{ storage_control.key }}"
+
+            - name: Record storage changes pending boot activation
+              ansible.builtin.set_fact:
+                stig_reboot_required: true
+              when:
+                - stig_storage_result.reboot_required | bool
+                - not ansible_check_mode
+
+    - name: Apply selected SSH, network, crypto, and time controls
+      tags: [network]
+      block:
+        - name: Assess and remediate selected network findings
+          action: stig_rhel8_network
+          args:
+            enabled: "{{ stig_enabled }}"
+            backup: "{{ stig_backup | default(true) | bool }}"
+            ssh_probe_target: "{{ ansible_host | default(inventory_hostname) }}"
+            ntp_servers: "{{ stig_ntp_servers | default([]) }}"
+            ipv4_router: "{{ stig_ipv4_router | default(false) | bool }}"
+            firewalld_start_reviewed: "{{ stig_firewalld_start_reviewed | default(false) | bool }}"
+          register: stig_network_result
+          when: >-
+            stig_enabled['V-230251'] | bool or stig_enabled['V-230252'] | bool or
+            stig_enabled['V-272482'] | bool or stig_enabled['V-272483'] | bool or
+            stig_enabled['V-288829'] | bool or stig_enabled['V-244528'] | bool or
+            stig_enabled['V-230484'] | bool or stig_enabled['V-230504'] | bool or
+            stig_enabled['V-244544'] | bool or stig_enabled['V-250317'] | bool
+
+        - name: Record network findings and crypto activation state
+          ansible.builtin.set_fact:
+            stig_status: "{{ stig_status | combine(stig_network_result.status) }}"
+            stig_reboot_required: >-
+              {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
+          when: stig_network_result.status is defined
+
+        - name: Report network configuration backups
+          ansible.builtin.debug:
+            var: stig_network_result.backups
+          when: (stig_network_result.backups | default([]) | length) > 0
+
+    - name: Apply selected application allowlisting controls
+      tags: [fapolicyd]
+      block:
+        - name: Apply reviewed fapolicyd service and enforcement controls
+          when: (stig_enabled['V-244545'] | bool) or (stig_enabled['V-244546'] | bool)
+          block:
+            - name: Verify the allowlist and apply the selected fapolicyd controls
+              action: stig_rhel8_platform
+              args:
+                action: fapolicyd
+                backup: "{{ stig_backup }}"
+                enable_fapolicyd: "{{ stig_enabled['V-244545'] }}"
+                enforce_fapolicyd: "{{ stig_enabled['V-244546'] }}"
+                fapolicyd_reviewed: "{{ stig_fapolicyd_enforcement_reviewed }}"
+              register: stig_fapolicyd_result
+
+            - name: Record fapolicyd results
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
+
+    - name: Apply selected identity controls
+      tags: [auth]
+      block:
+        - name: Inspect the SSSD CA directory
+          ansible.builtin.stat:
+            path: /etc/sssd/pki
+            follow: false
+          register: stig_sssd_pki
+          when: stig_enabled['V-230229'] | bool
+
+        - name: Determine whether the SSSD trust bundle is locally managed
+          ansible.builtin.stat:
+            path: /etc/sssd/pki/sssd_auth_ca_db.pem
+            follow: false
+          register: stig_sssd_ca_dest
+          when:
+            - stig_enabled['V-230229'] | bool
+            - stig_sssd_pki.stat.isdir | default(false)
+
+        - name: Validate and install the approved SSSD trust bundle
+          when:
+            - stig_enabled['V-230229'] | bool
+            - stig_sssd_ca_source | default('') | length > 0
+            - stig_sssd_pki.stat.isdir | default(false)
+            - not (stig_sssd_ca_dest.stat.islnk | default(false))
+          block:
+            - name: Install a supplied PEM trust bundle
+              ansible.builtin.copy:
+                src: "{{ stig_sssd_ca_source }}"
+                dest: /etc/sssd/pki/sssd_auth_ca_db.pem
+                owner: root
+                group: root
+                mode: '0644'
+                follow: false
+                backup: "{{ stig_backup | bool }}"
+                validate: /usr/bin/openssl crl2pkcs7 -nocrl -certfile %s -out /dev/null
+              register: stig_sssd_ca_install
+
+            - name: Record the trust bundle result
+              ansible.builtin.set_fact:
+                stig_status: >-
+                  {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
+                     if ansible_check_mode and stig_sssd_ca_install.changed else
+                     'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
+          rescue:
+            - name: Report a failed trust bundle change
+              ansible.builtin.set_fact:
+                stig_status: "{{ stig_status | combine({'V-230229': 'Review: approved PEM was not deployed; inspect the failed copy/validation'}) }}"
+
+        - name: Record missing PKI provisioning inputs
+          ansible.builtin.set_fact:
+            stig_status: >-
+              {{ stig_status | combine({'V-230229': 'Review: supply an approved PEM and use a local SSSD PKI directory and destination. For a managed symlink, update its upstream trust source. Document alternate MFA if approved.'}) }}
+          when:
+            - stig_enabled['V-230229'] | bool
+            - >-
+              (stig_sssd_ca_source | default('') | length == 0) or not (stig_sssd_pki.stat.isdir | default(false))
+              or (stig_sssd_ca_dest.stat.islnk | default(false))
+
+        - name: Verify and remediate selected local authentication settings
+          vars:
+            stig_auth_options:
+              enabled: "{{ stig_enabled }}"
+              keep_backups: "{{ stig_backup | bool }}"
+              check: "{{ ansible_check_mode | bool }}"
+              version: "{{ ansible_facts.distribution_version }}"
+              smartcard_ready: "{{ stig_sssd_smartcard_ready | default(false) | bool }}"
+              sudo_access_verified: "{{ stig_sudo_password_access_verified | default(false) | bool }}"
+              sudo_paths: "{{ stig_sudo_rewrite_paths | default([]) }}"
+          ansible.builtin.script:
+            cmd: "{{ (_stig_staged_dir ~ '/files/auth_config.py') | quote }} {{ stig_auth_options | to_json | quote }}"
+            executable: /usr/libexec/platform-python
+          check_mode: false
+          register: stig_auth_result
+          changed_when: (stig_auth_result.stdout | trim | from_json).changed
+          when: >-
+            (stig_enabled['V-244541'] | bool) or (stig_enabled['V-268322'] | bool) or
+            (stig_enabled['V-244533'] | bool) or (stig_enabled['V-244534'] | bool) or
+            (stig_enabled['V-251713'] | bool) or (stig_enabled['V-230376'] | bool) or
+            (stig_enabled['V-230274'] | bool) or (stig_enabled['V-230372'] | bool) or
+            (stig_enabled['V-230271'] | bool) or (stig_enabled['V-272484'] | bool)
+
+        - name: Record authentication verification results
+          ansible.builtin.set_fact:
+            stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
+          when: stig_auth_result.stdout is defined
+
+  handlers:
+    - name: Restart systemd-logind
+      ansible.builtin.systemd_service:
+        name: systemd-logind.service
+        state: restarted
+      when: not ansible_check_mode
+
+    - name: Compile dconf databases
+      ansible.builtin.command:
+        argv: [/usr/bin/dconf, update]
+      when: not ansible_check_mode
+
+  post_tasks:
+    - name: Activate queued configuration changes
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
+
+    - name: Track a staged reboot until the target boot ID changes
+      tags: [always]
+      block:
+        - name: Read the current kernel boot ID
+          ansible.builtin.slurp:
+            src: /proc/sys/kernel/random/boot_id
+          register: stig_current_boot
+
+        - name: Check for a previously staged reboot
+          ansible.builtin.stat:
+            path: /var/lib/rhel8-stig/reboot-pending
+            follow: false
+          register: stig_reboot_marker
+
+        - name: Read a previously staged reboot
+          ansible.builtin.slurp:
+            src: /var/lib/rhel8-stig/reboot-pending
+          register: stig_previous_boot
+          when: stig_reboot_marker.stat.isreg | default(false)
+
+        - name: Carry forward pending activation on the same boot
+          ansible.builtin.set_fact:
+            stig_reboot_required: >-
+              {{ stig_reboot_required | bool or
+                 (stig_previous_boot.content | default('') | b64decode | trim ==
+                  stig_current_boot.content | b64decode | trim) }}
+
+        - name: Persist a staged reboot on the target
+          when:
+            - stig_reboot_required | bool
+            - not ansible_check_mode
+          block:
+            - name: Create the playbook state directory
+              ansible.builtin.file:
+                path: /var/lib/rhel8-stig
+                owner: root
+                group: root
+                mode: '0700'
+                state: directory
+
+            - name: Record the boot ID at which activation was staged
+              ansible.builtin.copy:
+                dest: /var/lib/rhel8-stig/reboot-pending
+                content: "{{ stig_current_boot.content | b64decode | trim }}\n"
+                owner: root
+                group: root
+                mode: '0600'
+
+        - name: Clear a completed or stale reboot
+          ansible.builtin.file:
+            path: /var/lib/rhel8-stig/reboot-pending
+            state: absent
+          when:
+            - not stig_reboot_required | bool
+            - stig_reboot_marker.stat.isreg | default(false)
+            - not ansible_check_mode
+
+    - name: Show every visible finding and its status for this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
+          'Enabled but not processed (check tags or prerequisites)' if item.value
+          else 'Skipped by switch') }}
+      loop: "{{ stig_enabled | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      tags: [always]
+
+    - name: Show pending reboot
+      ansible.builtin.debug:
+        msg: >-
+          A reboot is pending for changes or staged configuration. Automatic reboot is
+          {{ 'enabled for this run' if stig_allow_reboot | bool else 'disabled' }}.
+      when: stig_reboot_required | bool
+      tags: [always]
+
+    - name: Reboot the target and wait for it to return
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ stig_reboot_timeout }}"
+        test_command: /usr/bin/true
+        msg: Reboot initiated by the RHEL 8 STIG remediation playbook
+      when:
+        - stig_allow_reboot | bool
+        - stig_reboot_required | bool
+        - not ansible_check_mode
+      tags: [always]
+
+    - name: Remove the staging marker after a successful reboot
+      ansible.builtin.file:
+        path: /var/lib/rhel8-stig/reboot-pending
+        state: absent
+      when:
+        - stig_allow_reboot | bool
+        - stig_reboot_required | bool
+        - not ansible_check_mode
+      tags: [always]
+
+    - name: Remove the temporary role from the Ansible controller after the last target
+      ansible.builtin.file:
+        path: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+      when: inventory_hostname == ansible_play_hosts_all[-1]
+      tags: [always]
+
+  # Ansible runs pre_tasks before tasks. The helpers are listed last for review.
+  pre_tasks:
+    - name: Require RHEL 8 and systemd
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'RedHat'
+          - ansible_facts.distribution_major_version == '8'
+          - ansible_facts.service_mgr == 'systemd'
+          - stig_enabled | dict2items | map(attribute='value') | reject('boolean') | list | length == 0
+        fail_msg: Use a systemd-based RHEL 8 host and unquoted true or false for every finding.
+        quiet: true
+      tags: [always]
+
+    - name: Initialize per-host findings and restart state
+      ansible.builtin.set_fact:
+        stig_status: {}
+        stig_reboot_required: false
+      tags: [always]
+
+    - name: Stage the plain-text Python helpers once on the Ansible controller
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json
+            from pathlib import Path
+            from shutil import rmtree
+            import sys
+            from tempfile import mkdtemp
+
+            sources = json.load(sys.stdin)
+            expected_files = {"files/auth_config.py", "files/storage_remediate.py",
+                              "library/stig_rhel8_platform.py", "library/stig_rhel8_network.py"}
+            if set(sources) != expected_files:
+                raise SystemExit("The role source list is incomplete or invalid")
+            root = Path(mkdtemp(prefix="rhel8-stig-role-"))
+            try:
+                # An empty role lets Ansible register its local module library.
+                (root / "tasks").mkdir()
+                (root / "tasks" / "main.yml").write_text("---\n[]\n", encoding="utf-8")
+                for name, contents in sources.items():
+                    path = root / name
+                    path.parent.mkdir(exist_ok=True)
+                    with path.open("w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(contents)
+            except Exception:
+                rmtree(root)
+                raise
+            print(root)
+        stdin: "{{ _stig_role_sources | to_json }}"
+      register: _stig_staged_role
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+        # Readable Python sources. !unsafe passes the text through literally.
+        _stig_role_sources:
+          library/stig_rhel8_network.py: !unsafe |
+            #!/usr/bin/python
+            # -*- coding: utf-8 -*-
+            """RHEL 8 network settings that require validation across multiple files."""
+            import glob
+            import os
+            import re
+            import shlex
+            import shutil
+            import subprocess
+            import tempfile
+
+            from ansible.module_utils.basic import AnsibleModule
+            from ansible.module_utils.parsing.convert_bool import boolean
+
+
+            SSH_IDS = {
+                "V-230251": ("server", "macs"),
+                "V-230252": ("server", "ciphers"),
+                "V-272482": ("client", "macs"),
+                "V-272483": ("client", "ciphers"),
+            }
+            SSH_ALGORITHMS = {
+                "macs": {
+                    "hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com",
+                    "hmac-sha2-512", "hmac-sha2-256",
+                },
+                "ciphers": {
+                    "aes256-gcm@openssh.com", "aes256-ctr", "aes128-gcm@openssh.com", "aes128-ctr",
+                },
+            }
+            SYSCTL_KEYS = {"net.ipv4.conf.all.forwarding", "net.ipv4.ip_forward"}
+
+
+            class ReviewRequired(Exception):
+                pass
+
+
+            def read(path):
+                with open(path, encoding="utf-8", errors="surrogateescape", newline="") as stream:
+                    return stream.read()
+
+
+            def active(line):
+                value = line.strip()
+                return bool(value and not value.startswith(("#", ";")))
+
+
+            def config_text(lines):
+                return "\n".join(lines) + "\n"
+
+
+            def annotated(line):
+                return "# STIG previous: " + line.lstrip()
+
+
+            class Network:
+                def __init__(self, module):
+                    self.module = module
+                    self.status = {}
+                    self.backups = []
+                    self.changed = False
+                    self.reboot = False
+
+                def command(self, args, check=True, environment=None):
+                    env = dict(os.environ, LC_ALL="C")
+                    if environment:
+                        env.update(environment)
+                    call = subprocess.run(
+                        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                        encoding="utf-8", errors="replace", timeout=45,
+                    )
+                    if check and call.returncode:
+                        raise ReviewRequired(
+                            "{} failed (rc={}): {}".format(
+                                os.path.basename(args[0]), call.returncode,
+                                (call.stderr or call.stdout).strip()[:400],
+                            )
+                        )
+                    return call
+
+                def unit_state(self, unit):
+                    return self.command(["/usr/bin/systemctl", "is-active", unit], check=False).stdout.strip()
+
+                def atomic_write(self, path, content):
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", errors="surrogateescape", newline="",
+                        delete=False, dir=os.path.dirname(path), prefix=".stig-",
+                    ) as stream:
+                        temp_path = stream.name
+                        stream.write(content)
+                    try:
+                        if not os.path.exists(path):
+                            os.chmod(temp_path, 0o644)
+                        self.module.atomic_move(temp_path, path, keep_dest_attrs=True)
+                    finally:
+                        if os.path.exists(temp_path):
+                            os.unlink(temp_path)
+
+                def deploy(self, edits, validate=None, activate=None, recover=None):
+                    originals = {}
+                    written = []
+                    activated = False
+                    try:
+                        for path, new in edits.items():
+                            path = os.path.realpath(path)
+                            old = read(path) if os.path.exists(path) else None
+                            if old == new:
+                                continue
+                            originals[path] = old
+                            if old is not None and self.module.params["backup"]:
+                                self.backups.append(self.module.backup_local(path))
+                            self.atomic_write(path, new)
+                            written.append(path)
+                        if validate:
+                            validate()
+                        if activate:
+                            activated = True
+                            activate()
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                        for path in reversed(written):
+                            if originals[path] is None:
+                                os.unlink(path)
+                            else:
+                                self.atomic_write(path, originals[path])
+                        if activated and (recover or activate):
+                            try:
+                                (recover or activate)()
+                            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                                self.module.fail_json(msg="Network configuration was restored but runtime recovery failed", backups=self.backups)
+                        raise
+                    self.changed = self.changed or bool(written)
+                    return bool(written)
+
+                def run(self):
+                    enabled = self.module.params["enabled"]
+                    ssh = [rule for rule in SSH_IDS if boolean(enabled.get(rule, False), strict=False)]
+                    if ssh:
+                        self.record(ssh, lambda: self.crypto_policy(ssh))
+                    for rule, operation in (
+                        ("V-288829", self.openssl),
+                        ("V-244528", self.gssapi),
+                        ("V-230484", self.chrony),
+                        ("V-244544", self.firewall_active),
+                        ("V-230504", self.firewall_zones),
+                        ("V-250317", self.forwarding),
+                    ):
+                        if boolean(enabled.get(rule, False), strict=False):
+                            self.record([rule], operation)
+
+                def record(self, rules, operation):
+                    try:
+                        result = operation()
+                    except (ReviewRequired, ValueError, OSError, subprocess.SubprocessError) as error:
+                        result = "Review required. {}".format(error)
+                    if isinstance(result, dict):
+                        self.status.update(result)
+                    else:
+                        self.status.update({rule: result for rule in rules})
+
+                def ssh_server_args(self):
+                    exec_start = self.command([
+                        "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sshd.service",
+                    ]).stdout
+                    env_files = self.command([
+                        "/usr/bin/systemctl", "show", "--property=EnvironmentFiles", "--value", "sshd.service",
+                    ]).stdout
+                    if "$CRYPTO_POLICY" not in exec_start or "/etc/crypto-policies/back-ends/opensshserver.config" not in env_files:
+                        raise ReviewRequired("The sshd unit does not use the standard RHEL 8 crypto policy backend.")
+                    if "/etc/sysconfig/sshd" in env_files and os.path.isfile("/etc/sysconfig/sshd"):
+                        for line in read("/etc/sysconfig/sshd").splitlines():
+                            if active(line) and re.match(r"\s*(?:export\s+)?(?:CRYPTO_POLICY|OPTIONS)\s*=", line):
+                                name, value = line.split("=", 1)
+                                tokens = shlex.split(value, comments=True)
+                                if name.strip().endswith("CRYPTO_POLICY") or any(tokens):
+                                    raise ReviewRequired(
+                                        "Review active {} in /etc/sysconfig/sshd before applying the vendor policy.".format(
+                                            name.strip()
+                                        )
+                                    )
+                    policy = read("/etc/crypto-policies/back-ends/opensshserver.config")
+                    assignment = re.search(r"(?m)^\s*CRYPTO_POLICY=(.+)$", policy)
+                    if not assignment:
+                        raise ReviewRequired("The opensshserver.config backend has no active CRYPTO_POLICY assignment.")
+                    values = shlex.split(assignment.group(1))
+                    if len(values) != 1:
+                        raise ReviewRequired("The opensshserver.config backend uses an unsupported assignment format.")
+                    return shlex.split(values[0])
+
+                def crypto_results(self, rules):
+                    sides = {SSH_IDS[rule][0] for rule in rules}
+                    backend = {}
+                    effective = {}
+                    if "server" in sides:
+                        arguments = self.ssh_server_args()
+                        backend["server"] = {
+                            key.lower(): value for key, value in
+                            (argument[2:].split("=", 1) for argument in arguments if argument.startswith("-o") and "=" in argument)
+                        }
+                        effective["server"] = self.command(["/usr/sbin/sshd", "-T"] + arguments).stdout
+                    if "client" in sides:
+                        policy = read("/etc/crypto-policies/back-ends/openssh.config")
+                        backend["client"] = {
+                            key.lower(): value for key, value in re.findall(r"(?mi)^\s*(MACs|Ciphers)\s+(\S+)", policy)
+                        }
+                        # ssh -G evaluates the system configuration without opening an SSH connection.
+                        effective["client"] = self.command(
+                            ["/usr/bin/ssh", "-G", "-F", "/etc/ssh/ssh_config", "--", self.module.params["ssh_probe_target"]]
+                        ).stdout
+                    results = {}
+                    for rule in rules:
+                        side, keyword = SSH_IDS[rule]
+                        output = re.search(r"(?mi)^" + keyword + r"\s+(\S+)", effective[side])
+                        allowed = SSH_ALGORITHMS[keyword]
+                        configured = set(backend[side].get(keyword, "").lower().split(",")) - {""}
+                        selected = set(output.group(1).lower().split(",")) if output else set()
+                        results[rule] = bool(configured and selected and configured <= allowed and selected <= allowed)
+                    return results
+
+                def crypto_policy(self, rules):
+                    initial = self.crypto_results(rules)
+                    if all(initial.values()):
+                        return "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                    update = "/usr/bin/update-crypto-policies"
+                    current = self.command([update, "--show"]).stdout.strip()
+                    if current not in ("DEFAULT", "LEGACY", "FUTURE", "FIPS"):
+                        return {
+                            rule: (
+                                "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                                if passed else "Review required. Preserve the existing custom crypto policy and review its SSH backend."
+                            )
+                            for rule, passed in initial.items()
+                        }
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults."
+                    # Rerunning with FIPS selected can restore supported generated backend files.
+                    # Retain the old policy and backends to recover local overrides if validation fails.
+                    saved = {}
+                    paths = ["/etc/crypto-policies/config"] + glob.glob("/etc/crypto-policies/back-ends/*.config")
+                    for path in paths:
+                        if os.path.islink(path):
+                            saved[path] = (True, os.readlink(path))
+                        else:
+                            saved[path] = (False, read(path))
+                            if self.module.params["backup"]:
+                                self.backups.append(self.module.backup_local(path))
+                    try:
+                        self.command([update, "--set", "FIPS"])
+                        if not all(self.crypto_results(rules).values()):
+                            raise ReviewRequired(
+                                "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
+                                "integrity, RHEL errata, and site-specific SSH overrides."
+                            )
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                        try:
+                            self.command([update, "--set", current])
+                            for path, (symbolic, previous) in saved.items():
+                                if symbolic:
+                                    if not os.path.islink(path) or os.readlink(path) != previous:
+                                        if os.path.lexists(path):
+                                            os.unlink(path)
+                                        os.symlink(previous, path)
+                                elif not os.path.isfile(path) or os.path.islink(path) or read(path) != previous:
+                                    if os.path.islink(path):
+                                        os.unlink(path)
+                                    if self.module.params["backup"]:
+                                        recover = next(
+                                            (backup for backup in reversed(self.backups) if backup.startswith(path + ".")),
+                                            None,
+                                        )
+                                        if recover:
+                                            shutil.copy2(recover, path)
+                                        else:
+                                            self.atomic_write(path, previous)
+                                    else:
+                                        self.atomic_write(path, previous)
+                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                            self.module.fail_json(msg="Could not restore the previous crypto policy after validation failure", backups=self.backups)
+                        raise
+                    self.changed = True
+                    self.reboot = True
+                    return "Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate."
+
+                def openssl(self):
+                    path = "/etc/pki/tls/openssl.cnf"
+                    policy_file = "/etc/crypto-policies/back-ends/opensslcnf.config"
+                    if not os.path.isfile(policy_file):
+                        raise ReviewRequired("The vendor OpenSSL crypto policy backend is missing.")
+                    lines = read(path).splitlines()
+                    section = ""
+                    sections = {"": {}}
+                    section_ranges = {}
+                    for i, line in enumerate(lines):
+                        match = re.match(r"^\s*\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$", line)
+                        if match:
+                            section = match.group(1)
+                            if section in sections:
+                                raise ReviewRequired("Repeated OpenSSL section [{}] requires review.".format(section))
+                            sections[section] = {}
+                            section_ranges[section] = [i + 1, len(lines)]
+                            for bounds in section_ranges.values():
+                                if bounds[0] != i + 1 and bounds[1] == len(lines):
+                                    bounds[1] = i
+                        elif active(line) and "=" in line:
+                            key, value = line.split("=", 1)
+                            sections[section][key.strip()] = value.split("#", 1)[0].strip()
+                    init = sections[""].get("openssl_conf")
+                    ssl = sections.get(init, {}).get("ssl_conf")
+                    if sections.get(ssl, {}).get("system_default") != "crypto_policy" or "crypto_policy" not in section_ranges:
+                        raise ReviewRequired("The stock OpenSSL initialization chain to [crypto_policy] is absent. Merge into the site OpenSSL configuration.")
+                    start, end = section_ranges["crypto_policy"]
+                    include_re = re.compile(r"^\s*\.include(?:\s*=\s*|\s+)(\S+)\s*(?:#.*)?$")
+                    new = lines[:start]
+                    seen = False
+                    shown = False
+                    has_correct = any(
+                        entry and entry.group(1) == policy_file
+                        for entry in (include_re.match(line) for line in lines[start:end])
+                    )
+                    for line in lines[start:end]:
+                        include = include_re.match(line)
+                        if not include:
+                            new.append(line)
+                            old = include_re.match(re.sub(r"^\s*#\s*", "", line))
+                            if old and old.group(1) == policy_file and not has_correct and not shown:
+                                new.append(".include = " + policy_file)
+                                shown = True
+                            continue
+                        if include.group(1) == policy_file and not seen:
+                            new.append(line)
+                            seen = True
+                        elif include.group(1) in (policy_file, "/etc/crypto-policies/back-ends/openssl.config"):
+                            new.append(annotated(line))
+                            if not has_correct and not shown:
+                                new.append(".include = " + policy_file)
+                                shown = True
+                        else:
+                            raise ReviewRequired("The OpenSSL [crypto_policy] section references a different include. Review the site crypto configuration.")
+                    if not seen and not shown:
+                        new.append(".include = " + policy_file)
+                    new += lines[end:]
+                    if new == lines:
+                        return "OpenSSL initialization references the vendor crypto policy backend."
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would add the persistent system crypto policy include and validate OpenSSL initialization."
+
+                    def validate():
+                        result = self.command(["/usr/bin/openssl", "ciphers", "DEFAULT"], environment={"OPENSSL_CONF": path})
+                        if result.stderr.strip():
+                            raise ReviewRequired("OpenSSL emitted configuration diagnostics: " + result.stderr.strip()[:300])
+
+                    self.deploy({path: config_text(new)}, validate=validate)
+                    self.reboot = True
+                    return "Persistent OpenSSL policy include installed and validated. Restart OpenSSL consumers or reboot to activate."
+
+                def ssh_config_files(self, path, seen=None):
+                    seen = set() if seen is None else seen
+                    path = os.path.realpath(path)
+                    if path in seen:
+                        return
+                    seen.add(path)
+                    lines = read(path).splitlines()
+                    if any(active(line) and line.rstrip().endswith("\\") for line in lines):
+                        raise ReviewRequired("Review continued SSH configuration directives in " + path)
+                    yield path, lines
+                    for line in lines:
+                        include = re.match(r"^\s*Include(?:\s+|\s*=\s*)(.+)$", line, re.I)
+                        if include:
+                            for pattern in shlex.split(include.group(1), comments=True):
+                                for child in sorted(glob.glob(os.path.join("/etc/ssh", pattern))):
+                                    if not os.path.realpath(child).startswith("/etc/ssh/"):
+                                        raise ReviewRequired("Review the externally managed SSH include " + child)
+                                    yield from self.ssh_config_files(child, seen)
+
+                def gssapi(self):
+                    path = "/etc/ssh/sshd_config"
+                    if os.path.isfile("/etc/sysconfig/sshd"):
+                        for line in read("/etc/sysconfig/sshd").splitlines():
+                            options = re.match(r"^\s*(?:export\s+)?OPTIONS\s*=\s*(.*)$", line)
+                            if options and any(shlex.split(options.group(1), comments=True)):
+                                raise ReviewRequired("Review nonempty sshd command-line OPTIONS before editing its configuration.")
+                    self.command(["/usr/sbin/sshd", "-t"])
+                    edits = {}
+                    precedence = re.compile(r"^\s*(?:Match|Include)\b", re.I)
+                    match_section = re.compile(r"^\s*Match\b", re.I)
+                    directive = re.compile(r"^\s*GSSAPIAuthentication(?:\s*=\s*|\s+)(\S+)", re.I)
+                    for entry, old in self.ssh_config_files(path):
+                        new = []
+                        global_seen = False
+                        still_global = True
+                        for line in old:
+                            if match_section.match(line):
+                                still_global = False
+                            setting = directive.match(line)
+                            if not setting:
+                                new.append(line)
+                                continue
+                            if setting.group(1).lower() == "no":
+                                new.append(line)
+                            else:
+                                new.extend([annotated(line), "GSSAPIAuthentication no"])
+                            if still_global:
+                                global_seen = True
+                        if entry == os.path.realpath(path) and not global_seen:
+                            # Place a missing global directive before any Include or Match.
+                            first = next((index for index, line in enumerate(new) if precedence.match(line)), len(new))
+                            new.insert(first, "GSSAPIAuthentication no")
+                        if new != old:
+                            edits[entry] = config_text(new)
+
+                    def verify():
+                        self.command(["/usr/sbin/sshd", "-t"])
+                        result = self.command(["/usr/sbin/sshd", "-T"]).stdout
+                        if not re.search(r"(?m)^gssapiauthentication no$", result):
+                            raise ReviewRequired("Effective global sshd GSSAPIAuthentication did not evaluate to no.")
+
+                    if not edits:
+                        verify()
+                        return "Verified GSSAPIAuthentication no in scoped SSH configuration and effective global defaults."
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would disable SSH GSSAPI authentication and reload the active daemon."
+                    running = self.unit_state("sshd.service") == "active"
+
+                    def activate():
+                        self.command(["/usr/bin/systemctl", "reload", "sshd.service"])
+                        if self.unit_state("sshd.service") != "active":
+                            raise ReviewRequired("sshd did not stay active after reload.")
+
+                    self.deploy(edits, validate=verify, activate=activate if running else None)
+                    return "Configured and validated GSSAPIAuthentication no." + (" Reloaded sshd." if running else "")
+
+                def chrony(self):
+                    approved = {}
+                    for source in self.module.params["ntp_servers"]:
+                        if not re.fullmatch(r"[A-Za-z0-9_.:-]+(?: +[A-Za-z0-9_.:-]+)*", source.strip()):
+                            raise ReviewRequired("NTP sources must use a hostname or IP followed by optional Chrony server options.")
+                        host, *options = source.split()
+                        if any(token.lower() == "maxpoll" for token in options):
+                            raise ReviewRequired("Omit maxpoll from stig_ntp_servers. The playbook supplies maxpoll 16.")
+                        if host.lower() in approved:
+                            raise ReviewRequired("Remove duplicate hostnames or IPs from stig_ntp_servers.")
+                        approved[host.lower()] = (host, options)
+                    if not approved:
+                        raise ReviewRequired("Supply site-approved NTP sources in stig_ntp_servers.")
+                    path = "/etc/chrony.conf"
+                    chronyd = "/usr/sbin/chronyd"
+                    for line in (read("/etc/sysconfig/chronyd").splitlines() if os.path.isfile("/etc/sysconfig/chronyd") else []):
+                        if active(line) and re.search(r"(?:^|\s|['\"])-f(?:\s|/)", line):
+                            raise ReviewRequired("Review chronyd command-line configuration file overrides.")
+                    lines = read(path).splitlines()
+                    source_type = re.compile(r"^\s*(server|pool|peer)\s+(\S+)", re.I)
+                    candidates = {}
+                    for line in lines:
+                        source = source_type.match(line)
+                        if source and source.group(1).lower() == "server":
+                            candidates.setdefault(source.group(2).lower(), line)
+                    remaining = {}
+                    for name, (host, options) in approved.items():
+                        if not options and name in candidates:
+                            # Keep existing authentication and other options for a bare, approved host.
+                            settings = shlex.split(candidates[name], comments=True)[2:]
+                            options = [token for index, token in enumerate(settings)
+                                       if token.lower() != "maxpoll" and (index == 0 or settings[index - 1].lower() != "maxpoll")]
+                        if "iburst" not in options:
+                            options = ["iburst"] + options
+                        remaining[name] = " ".join(["server", host] + options + ["maxpoll", "16"])
+                    new = []
+                    for line in lines:
+                        supplemental = re.match(r"^\s*(include|confdir|sourcedir|refclock)\s+(\S+)", line, re.I)
+                        if supplemental:
+                            if (supplemental.group(1).lower(), supplemental.group(2)) == ("sourcedir", "/run/chrony-dhcp"):
+                                new.append(annotated(line))
+                                continue
+                            raise ReviewRequired("Review alternate Chrony sources or includes in " + path)
+                        setting = source_type.match(line)
+                        if not setting:
+                            new.append(line)
+                            continue
+                        kind, host = setting.group(1).lower(), setting.group(2).lower()
+                        replacement = remaining.pop(host, None) if kind == "server" else None
+                        if not replacement:
+                            available = next((name for name in remaining if name not in candidates), None)
+                            if available:
+                                replacement = remaining.pop(available)
+                        if replacement and line.strip() == replacement:
+                            new.append(line)
+                        else:
+                            new.append(annotated(line))
+                            if replacement:
+                                new.append(replacement)
+                    new.extend(remaining.values())
+                    unit = "chronyd.service"
+                    running = self.unit_state(unit) == "active"
+                    enabled = self.command(["/usr/bin/systemctl", "is-enabled", unit], check=False).stdout.strip()
+                    if not os.path.isfile(chronyd) or enabled not in ("enabled", "disabled", "enabled-runtime"):
+                        raise ReviewRequired("Install Chrony and review its systemd unit state before remediation.")
+                    if new == lines and running and enabled == "enabled":
+                        return self.chrony_status()
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would set approved Chrony sources with maxpoll 16 and ensure the service is running persistently."
+
+                    def validate():
+                        self.command([chronyd, "-p", "-f", path])
+
+                    def activate():
+                        if enabled != "enabled":
+                            self.command(["/usr/bin/systemctl", "enable", unit])
+                        self.command(["/usr/bin/systemctl", "restart" if running else "start", unit])
+                        if self.unit_state(unit) != "active":
+                            raise ReviewRequired("Chrony did not start successfully.")
+
+                    def recover():
+                        self.command(["/usr/bin/systemctl", "restart" if running else "stop", unit])
+                        if enabled != "enabled":
+                            self.command(["/usr/bin/systemctl", "disable", unit])
+                            if enabled == "enabled-runtime":
+                                self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
+
+                    self.deploy({path: config_text(new)} if new != lines else {}, validate=validate, activate=activate, recover=recover)
+                    self.changed = True
+                    return self.chrony_status()
+
+                def chrony_status(self):
+                    sources = self.command(["/usr/bin/chronyc", "-n", "sources"], check=False)
+                    synchronized = sources.returncode == 0 and bool(re.search(r"(?m)^\^\*", sources.stdout))
+                    return (
+                        "Approved Chrony sources are configured with maxpoll 16 and a time source is selected."
+                        if synchronized else
+                        "Approved Chrony sources are configured with maxpoll 16. Verify source reachability and synchronization after convergence."
+                    )
+
+                def firewall_active(self):
+                    unit = "firewalld.service"
+                    running = self.unit_state(unit) == "active"
+                    alternate = [
+                        name for name in ("nftables.service", "iptables.service", "ip6tables.service")
+                        if self.unit_state(name) == "active"
+                    ]
+                    if alternate:
+                        raise ReviewRequired(
+                            "Verify coverage and boot persistence for the active alternative firewall service(s): "
+                            + ", ".join(alternate)
+                        )
+                    enabled = self.command(["/usr/bin/systemctl", "is-enabled", unit], check=False).stdout.strip()
+                    if enabled not in ("enabled", "disabled", "enabled-runtime"):
+                        raise ReviewRequired("No standard enableable firewalld unit detected. Determine whether another firewall protects the system.")
+                    if running and enabled == "enabled":
+                        return "firewalld is active and enabled."
+                    if not self.module.params["firewalld_start_reviewed"]:
+                        raise ReviewRequired("Review permanent firewalld rules and the management SSH path before setting stig_firewalld_start_reviewed.")
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would enable firewalld at boot." + (" Would start it now." if not running else "")
+                    if not running or enabled != "enabled":
+                        self.command(["/usr/bin/firewall-offline-cmd", "--check-config"])
+                    if enabled != "enabled":
+                        self.command(["/usr/bin/systemctl", "enable", unit])
+                    try:
+                        if not running:
+                            self.command(["/usr/bin/systemctl", "start", unit])
+                        if self.unit_state(unit) != "active":
+                            raise ReviewRequired("firewalld did not stay active.")
+                    except (ReviewRequired, OSError, subprocess.SubprocessError):
+                        if enabled != "enabled":
+                            self.command(["/usr/bin/systemctl", "disable", unit])
+                            if enabled == "enabled-runtime":
+                                self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
+                        raise
+                    self.changed = True
+                    return "firewalld is active and enabled. Verify a fresh management connection after starting."
+
+                def firewall_zones(self):
+                    if self.unit_state("firewalld.service") != "active":
+                        raise ReviewRequired("If an alternate firewall is in use, verify its deny-by-default policy and approved exceptions.")
+                    cmd = "/usr/bin/firewall-cmd"
+                    result = self.command([cmd, "--get-active-zones"]).stdout
+                    zones = [line.strip() for line in result.splitlines() if line and not line[0].isspace()]
+                    if not zones:
+                        raise ReviewRequired("No active firewalld zones. Have the firewall owner review interface bindings and exceptions.")
+                    for zone in zones:
+                        detail = self.command([cmd, "--info-zone=" + zone]).stdout
+                        target = re.search(r"(?m)^\s*target:\s*(\S+)", detail)
+                        runtime = target.group(1) if target else "unknown"
+                        permanent = self.command([cmd, "--permanent", "--zone=" + zone, "--get-target"]).stdout.strip()
+                        if runtime != "DROP" or permanent != "DROP":
+                            raise ReviewRequired(
+                                "Define and test mission and management allowlists before migrating active zones to DROP. "
+                                "Zone '{}' has runtime target {} and permanent target {}.".format(zone, runtime, permanent)
+                            )
+                    return "Active zones have runtime and permanent DROP targets. Review approved exceptions and any separate egress requirements."
+
+                def forwarding(self):
+                    if self.module.params["ipv4_router"]:
+                        return "Exception designated for this router. Confirm ISSO documentation and validate routing requirements."
+                    drop_in = "/etc/sysctl.d/99-stig-ipv4-forwarding.conf"
+                    paths = ["/etc/sysctl.conf", drop_in]
+                    for directory in ("/run", "/usr/local/lib", "/usr/lib", "/lib", "/etc"):
+                        paths.extend(sorted(glob.glob(directory + "/sysctl.d/*.conf")))
+                    edits = {}
+                    has_local = False
+                    seen = set()
+                    setting = re.compile(r"^\s*-?\s*([\w./]+)\s*=\s*([^\s#;]+)")
+                    for original in paths:
+                        path = os.path.realpath(original)
+                        if path in seen or not os.path.isfile(path):
+                            continue
+                        seen.add(path)
+                        local = path.startswith("/etc/")
+                        prior = read(path).splitlines()
+                        new = []
+                        for line in prior:
+                            parsed = setting.match(line)
+                            key = parsed.group(1).replace("/", ".") if parsed else ""
+                            if key not in SYSCTL_KEYS:
+                                new.append(line)
+                                continue
+                            has_local |= local and key == "net.ipv4.conf.all.forwarding"
+                            if parsed.group(2) == "0":
+                                new.append(line)
+                            elif not local:
+                                raise ReviewRequired("Fix the conflicting forwarding setting at its source: " + original)
+                            else:
+                                new.extend([annotated(line), key + " = 0"])
+                        if new != prior:
+                            edits[path] = config_text(new)
+                    if not has_local:
+                        existing = edits.get(drop_in, read(drop_in) if os.path.exists(drop_in) else "")
+                        edits[drop_in] = existing.rstrip("\n") + ("\n" if existing else "") + "net.ipv4.conf.all.forwarding = 0\n"
+                    sysctl = "/usr/sbin/sysctl"
+                    previous = {key: self.command([sysctl, "-n", key]).stdout.strip() for key in sorted(SYSCTL_KEYS)}
+                    if not edits and all(value == "0" for value in previous.values()):
+                        return "IPv4 forwarding disabled in persistent configuration and running kernel."
+                    if self.module.check_mode:
+                        self.changed = True
+                        return "Would disable IPv4 forwarding persistently and in the running kernel."
+
+                    def activate():
+                        for key, value in previous.items():
+                            if value != "0":
+                                self.command([sysctl, "-w", key + "=0"])
+                        if any(self.command([sysctl, "-n", key]).stdout.strip() != "0" for key in SYSCTL_KEYS):
+                            raise ReviewRequired("IPv4 forwarding still enabled after the targeted runtime update.")
+
+                    def recover():
+                        for key, value in previous.items():
+                            if value in ("0", "1"):
+                                self.command([sysctl, "-w", key + "=" + value])
+
+                    self.deploy(edits, activate=activate, recover=recover)
+                    self.changed = True
+                    return "IPv4 forwarding disabled in persistent configuration and running kernel."
+
+
+            def main():
+                module = AnsibleModule(
+                    argument_spec={
+                        "enabled": {"type": "dict", "required": True},
+                        "backup": {"type": "bool", "default": True},
+                        "ssh_probe_target": {"type": "str", "required": True},
+                        "ntp_servers": {"type": "list", "elements": "str", "default": []},
+                        "ipv4_router": {"type": "bool", "default": False},
+                        "firewalld_start_reviewed": {"type": "bool", "default": False},
+                    },
+                    supports_check_mode=True,
+                )
+                remediation = Network(module)
+                remediation.run()
+                module.exit_json(
+                    changed=remediation.changed, status=remediation.status,
+                    reboot_required=remediation.reboot, backups=remediation.backups,
+                )
+
+
+            if __name__ == "__main__":
+                main()
+          library/stig_rhel8_platform.py: !unsafe |
+            #!/usr/bin/python
+            # SPDX-License-Identifier: MIT
+            """Persistent edits for the platform and audit controls in this playbook."""
+
+            import glob
+            import ipaddress
+            import os
+            import re
+            import shlex
+            import stat
+            import tempfile
+
+            from ansible.module_utils.basic import AnsibleModule
+
+
+            def read(path, missing=False):
+                if not os.path.lexists(path) and missing:
+                    return ""
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    raise ValueError("Expected a regular file: " + path)
+                with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+                    return handle.read()
+
+
+            def command(module, argv):
+                code, output, error = module.run_command(argv, environ_update={"LC_ALL": "C"})
+                if code:
+                    raise ValueError("{} returned {}: {}".format(argv[0], code, error.strip() or output.strip()))
+                return output
+
+
+            def active(module, name):
+                return module.run_command(["systemctl", "is-active", "--quiet", name])[0] == 0
+
+
+            def write(module, path, content, mode, backups):
+                existed = os.path.lexists(path)
+                if existed and read(path) == content:
+                    return False
+                if not module.check_mode:
+                    fd, temp = tempfile.mkstemp(prefix=".stig-", dir=os.path.dirname(path))
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+                            handle.write(content)
+                            if not existed:
+                                os.fchmod(handle.fileno(), mode)
+                        if existed and module.params["backup"]:
+                            backups.append(module.backup_local(path))
+                        module.atomic_move(temp, path)
+                        if not existed:
+                            os.chmod(path, mode)
+                    finally:
+                        if os.path.exists(temp):
+                            os.unlink(temp)
+                return True
+
+
+            def restore(module, path, old, existed):
+                if existed:
+                    write_without_backup(module, path, old)
+                else:
+                    os.unlink(path)
+
+
+            def write_without_backup(module, path, old):
+                backup = module.params["backup"]
+                try:
+                    module.params["backup"] = False
+                    write(module, path, old, 0o640, [])
+                finally:
+                    module.params["backup"] = backup
+
+
+            def update_setting(text, setting, replacement, section=None, accept=None):
+                """Put one effective setting beneath the original line and retain commented history."""
+                lines = text.splitlines()
+                pattern = re.compile(r"^\s*" + setting)
+                section_pattern = re.compile(r"^\s*\[([^\]]+)\]\s*(?:[#;].*)?$")
+                if section is None:
+                    start, end = 0, len(lines)
+                else:
+                    sections = [(i, section_pattern.match(line)) for i, line in enumerate(lines)]
+                    sections = [(i, match.group(1)) for i, match in sections if match]
+                    matching = [(pos, i) for pos, (i, name) in enumerate(sections) if name == section]
+                    if len(matching) > 1:
+                        raise ValueError("Duplicate section [{}]; review by hand".format(section))
+                    if not matching:
+                        return text.rstrip("\r\n") + ("\n\n" if text else "") + "[{}]\n{}\n".format(section, replacement)
+                    pos, header = matching[0]
+                    start = header + 1
+                    end = sections[pos + 1][0] if pos + 1 < len(sections) else len(lines)
+                matches = [i for i in range(start, end) if pattern.match(lines[i])]
+                acceptable = [i for i in matches if (accept or (lambda line: line.strip() == replacement))(lines[i])]
+                if len(matches) == 1 and acceptable:
+                    return text
+                keep = acceptable[-1] if acceptable else None
+                for index in matches:
+                    if index != keep:
+                        lines[index] = "# " + lines[index]
+                if keep is None:
+                    insertion = matches[0] + 1 if matches else start
+                    lines.insert(insertion, replacement)
+                newline = "\r\n" if "\r\n" in text else "\n"
+                return newline.join(lines) + newline
+
+
+            def shadow(module, backups):
+                path = "/etc/login.defs"
+                old = read(path)
+                rounds_expression = r"SHA_CRYPT_MIN_ROUNDS\s+(\d+)\s*(?:#.*)?$"
+                parsed = re.findall(r"^\s*" + rounds_expression, old, re.M)
+
+                def acceptable(line):
+                    value = re.match(r"\s*" + rounds_expression, line)
+                    return bool(value and int(value.group(1)) >= 100000)
+
+                rounds = max([100000] + [int(value) for value in parsed])
+                content = update_setting(old, r"SHA_CRYPT_MIN_ROUNDS\b", "SHA_CRYPT_MIN_ROUNDS " + str(rounds),
+                                         accept=lambda line: acceptable(line) and int(re.match(r"\s*" + rounds_expression, line).group(1)) == rounds)
+                maximum = re.findall(r"^[ \t]*SHA_CRYPT_MAX_ROUNDS[ \t]+(\d+)", content, re.M)
+                if maximum and min(int(value) for value in maximum) < rounds:
+                    ceiling = max([rounds] + [int(value) for value in maximum])
+                    content = update_setting(content, r"SHA_CRYPT_MAX_ROUNDS\b", "SHA_CRYPT_MAX_ROUNDS " + str(ceiling))
+                return write(module, path, content, 0o644, backups), (
+                    "Shadow hash minimum configured. Existing password hashes are unchanged.", False)
+
+
+            def repositories(module, backups):
+                paths = module.params["repo_files"]
+                if not paths:
+                    return False, ("Needs reviewed stig_repo_files. Set gpgcheck at the source for RHSM/Satellite-generated repos.", False)
+                for path in paths:
+                    if (os.path.dirname(path) != "/etc/yum.repos.d" or not path.endswith(".repo")
+                            or os.path.basename(path) == "redhat.repo"):
+                        raise ValueError("Use reviewed local /etc/yum.repos.d/*.repo files and manage redhat.repo at its source")
+                prepared = {}
+                for path in sorted(set(paths)):
+                    old = read(path)
+                    sections = re.findall(r"^\s*\[([^\]]+)\][ \t]*(?:[#;].*)?$", old, re.M)
+                    if not sections or "main" in sections:
+                        raise ValueError("Expected one or more repository sections in " + path)
+                    content = old
+                    for section in sections:
+                        content = update_setting(content, r"gpgcheck\s*=", "gpgcheck=1", section,
+                                                 lambda line: re.fullmatch(r"\s*gpgcheck\s*=\s*1\s*", line) is not None)
+                    prepared[path] = content
+                changed = [write(module, path, content, 0o644, backups) for path, content in prepared.items()]
+                other = sorted(set(glob.glob("/etc/yum.repos.d/*.repo")) - set(paths))
+                return any(changed), ("Signature checks configured for reviewed repository files. Verify approved signing keys and any remaining source-managed or unselected repositories: "
+                                      + ", ".join(other or ["none in the standard directory"]), False)
+
+
+            def gdm(module, backups):
+                path = "/etc/gdm/custom.conf"
+                if module.run_command(["rpm", "-q", "gdm"])[0]:
+                    return False, ("GDM absent. Confirm applicability if another graphical display manager is in use.", False)
+                old = read(path, missing=True)
+                content = update_setting(old, r"AutomaticLoginEnable\s*=", "AutomaticLoginEnable=false", "daemon")
+                if re.search(r"^\s*TimedLoginEnable\s*=", content, re.M):
+                    content = update_setting(content, r"TimedLoginEnable\s*=", "TimedLoginEnable=false", "daemon")
+                return write(module, path, content, 0o644, backups), (
+                    "GDM automatic login disabled in persistent configuration. Apply at the next GDM start if already running.", False)
+
+
+            def cad(module, backups):
+                if module.run_command(["rpm", "-q", "gnome-shell"])[0] or module.params["architecture"] != "x86_64":
+                    return False, ("Not applicable to the detected headless or non-x86 host. Review any non-GNOME desktop separately.", False)
+                if not module.get_bin_path("dconf"):
+                    return False, ("Needs dconf and a site profile that loads system-db:local.", False)
+                profile_path = "/etc/dconf/profile/user"
+                profile = (read(os.path.realpath(profile_path), missing=True)
+                           or read(os.path.realpath("/usr/share/dconf/profile/user"), missing=True))
+                if os.path.lexists(profile_path) and not profile:
+                    return False, ("An existing dconf user profile is empty or its link is broken. Review its source.", False)
+                profile_databases = [line.strip() for line in profile.splitlines()
+                                     if line.strip() and not line.lstrip().startswith("#")]
+                if profile and profile_databases[:2] != ["user-db:user", "system-db:local"]:
+                    return False, ("Existing dconf profile does not load system-db:local. Review its database precedence.", False)
+                base = "/etc/dconf/db/local.d"
+                key_section = "org/gnome/settings-daemon/plugins/media-keys"
+                target = base + "/00-disable-CAD"
+                lock_dir = base + "/locks"
+                lock_file = lock_dir + "/00-stig-disable-cad"
+                key = "/" + key_section + "/logout"
+                for path in glob.glob(base + "/*"):
+                    if path <= target or not os.path.isfile(path):
+                        continue
+                    current = re.search(r"^\[" + re.escape(key_section) + r"\][^\n]*\n([^\[]*)", read(path), re.M)
+                    if current and any(value.strip() != "''" for value in re.findall(
+                            r"^[ \t]*logout[ \t]*=(.*)$", current.group(1), re.M)):
+                        return False, ("Later dconf source may override logout: " + path, False)
+                changed = False
+                if not profile:
+                    if not module.check_mode:
+                        os.makedirs(os.path.dirname(profile_path), mode=0o755, exist_ok=True)
+                    changed = write(module, profile_path, "user-db:user\nsystem-db:local\n", 0o644, backups)
+                if not module.check_mode:
+                    os.makedirs(lock_dir, mode=0o755, exist_ok=True)
+                old = read(target, missing=True)
+                changed = write(module, target, update_setting(old, r"logout\s*=", "logout=''", key_section), 0o644, backups) or changed
+                old_lock = read(lock_file, missing=True)
+                if key not in old_lock.splitlines():
+                    changed = write(module, lock_file, old_lock.rstrip("\n") + ("\n" if old_lock else "") + key + "\n",
+                                    0o644, backups) or changed
+                if not os.path.isfile("/etc/dconf/db/local"):
+                    changed = True
+                return changed, ("GNOME logout binding disabled and locked. Verify on a new desktop login after dconf update.", False)
+
+
+            def logind(module, backups):
+                if module.params["cloud_exception"]:
+                    return False, ("Documented cloud exception selected. Retain SSH ClientAliveInterval evidence.", False)
+                if tuple(int(p) for p in module.params["version"].split(".")[:2]) < (8, 7):
+                    return False, ("Not applicable below RHEL 8.7.", False)
+                # systemd resolves same-named drop-ins by directory priority, then sorts by basename.
+                dropins = {}
+                for base in ("/usr/lib", "/usr/local/lib", "/run", "/etc"):
+                    for path in glob.glob(base + "/systemd/logind.conf.d/*.conf"):
+                        dropins[os.path.basename(path)] = path
+                for path in dropins.values():
+                    resolved = os.path.realpath(path)
+                    if resolved == "/dev/null":
+                        continue
+                    settings = re.findall(r"^[ \t]*StopIdleSessionSec[ \t]*=(.*)$", read(resolved), re.M)
+                    if any(value.strip() != "600" for value in settings):
+                        return False, ("A logind drop-in may override 600 seconds: " + path, False)
+                path = "/etc/systemd/logind.conf"
+                old = read(path, missing=True)
+                changed = write(module, path, update_setting(old, r"StopIdleSessionSec\s*=", "StopIdleSessionSec=600", "Login"),
+                                0o644, backups)
+                return changed, ("logind configured for 600 seconds. Service restart applies it.", False)
+
+
+            def tmout(module, backups):
+                path = "/etc/profile.d/tmout.sh"
+                # Shell initialization is code, so flag possible conflicts rather than rewriting other scripts.
+                for other in ["/etc/profile", "/etc/bashrc"] + sorted(glob.glob("/etc/profile.d/*.sh")):
+                    if other != path and os.path.exists(other):
+                        shell_text = read(os.path.realpath(other))
+                        if any(re.search(r"(?i)\b(?:TMOUT\s*=|unset\s+TMOUT\b)", line)
+                               for line in shell_text.splitlines() if not line.lstrip().startswith("#")):
+                            return False, ("Existing TMOUT logic needs reconciliation: " + other, False)
+                old = read(path, missing=True)
+                managed = """# Interactive Bash sessions only.
+            if [ -n "${BASH_VERSION:-}" ]; then
+                case $- in
+                    *i*) declare -xr TMOUT=600 ;;
+                esac
+            fi
+            """
+                if old.endswith(managed) and all(not line.strip() or line.lstrip().startswith("#")
+                                                 for line in old[:-len(managed)].splitlines()):
+                    return False, ("Interactive Bash timeout already configured. New sessions inherit it.", False)
+                settings = r"(?:(?:declare|typeset)(?:\s+-\w+)*\s+|(?:export|readonly)\s+)?TMOUT\s*="
+                assignments = [line for line in old.splitlines() if re.match(r"^\s*" + settings, line)]
+                if len(assignments) > 1 or (assignments and not re.fullmatch(r"\s*" + settings + r"\s*\d+\s*(?:#.*)?",
+                                                                           assignments[0])):
+                    return False, ("Review compound or repeated TMOUT logic in " + path, False)
+                if assignments and assignments[0] != assignments[0].lstrip():
+                    return False, ("Review scoped TMOUT logic in " + path, False)
+                if any(line.strip() and not line.lstrip().startswith("#") and line not in assignments
+                       for line in old.splitlines()):
+                    return False, ("Review additional shell logic in " + path, False)
+                current = re.search(r"TMOUT\s*=\s*(\d+)", assignments[0]) if assignments else None
+                seconds = min(int(current.group(1)), 600) if current and int(current.group(1)) > 0 else 600
+                value = "declare -xr TMOUT=" + str(seconds)
+                if assignments and assignments[0].strip() != value:
+                    content = re.sub(r"^" + re.escape(assignments[0]) + r"$", lambda match: "# " + match.group() + "\n" + value,
+                                     old, count=1, flags=re.M)
+                elif not assignments:
+                    content = (old.rstrip("\n") + "\n\n" if old else "#!/bin/bash\n\n") + managed
+                else:
+                    content = old
+                return write(module, path, content, 0o644, backups), (
+                    "Interactive Bash timeout configured. Existing sessions and other shells need separate verification.", False)
+
+
+            def kernel(module, backups):
+                path = "/etc/default/grub"
+                old = read(path)
+                if not re.search(r"^\s*GRUB_ENABLE_BLSCFG\s*=\s*[\"']?true[\"']?\s*$", old, re.M):
+                    return False, ("Needs review of the site's non-BLS boot configuration and recovery path.", False)
+                matches = re.findall(r"^[ \t]*GRUB_CMDLINE_LINUX[ \t]*=[ \t]*([^\r\n]+)", old, re.M)
+                if len(matches) != 1 or not re.fullmatch(r'''(["'])([^"'\\$\x60]*)\1\s*''', matches[0]):
+                    return False, ("GRUB command line is not a single literal quoted assignment; review it manually.", False)
+                args = re.fullmatch(r'''(["'])([^"'\\$\x60]*)\1\s*''', matches[0]).group(2)
+                entries = command(module, ["grubby", "--info=ALL"])
+                boot_args = re.findall(r'^args="(.*)"$', entries, re.M)
+                if not boot_args:
+                    raise ValueError("Cannot identify boot entry arguments with grubby")
+                configured = lambda line: [a for a in shlex.split(line) if a.split("=")[0] == "init_on_free"] == ["init_on_free=1"]
+                if not configured(args):
+                    updated = re.sub(r"(?<!\S)init_on_free(?:=\S*)?(?:[ \t]+|$)", "", args).strip()
+                    replacement = 'GRUB_CMDLINE_LINUX="' + (updated + " " if updated else "") + 'init_on_free=1"'
+                    new = update_setting(old, r"GRUB_CMDLINE_LINUX\s*=", replacement)
+                else:
+                    new = old
+                update_entries = not all(configured(line) for line in boot_args)
+                if update_entries and not module.check_mode:
+                    if module.params["backup"]:
+                        paths = glob.glob("/boot/loader/entries/*.conf") + glob.glob("/boot/grub2/grubenv")
+                        for boot_path in sorted({os.path.realpath(path) for path in paths if os.path.exists(path)}):
+                            if stat.S_ISREG(os.lstat(boot_path).st_mode):
+                                # Keep copies outside the BLS entry directory.
+                                safe_dir = "/var/backups/rhel8-stig/boot"
+                                os.makedirs(safe_dir, mode=0o700, exist_ok=True)
+                                fd, name = tempfile.mkstemp(prefix=os.path.basename(boot_path) + ".", dir=safe_dir)
+                                with os.fdopen(fd, "wb") as target, open(boot_path, "rb") as source:
+                                    target.write(source.read())
+                                backups.append(name)
+                    command(module, ["grubby", "--update-kernel=ALL", "--args=init_on_free=1"])
+                    verified = re.findall(r'^args="(.*)"$', command(module, ["grubby", "--info=ALL"]), re.M)
+                    if len(verified) != len(boot_args) or not all(configured(line) for line in verified):
+                        raise ValueError("Unable to verify init_on_free=1 across boot entries. Check grubby output and boot backups.")
+                changed = write(module, path, new, 0o644, backups) or update_entries
+                pending = not configured(read("/proc/cmdline").strip())
+                return changed, ("Boot defaults and BLS entries configured. " + ("Reboot pending." if pending else "Running kernel verified."), pending)
+
+
+            CRON_WATCHES = ("/etc/cron.d", "/var/spool/cron")
+            USERADD_RULE = "-a always,exit -F path=/usr/sbin/useradd -F perm=x -F auid>=1000 -F auid!=unset -k privileged-useradd"
+
+
+            def cron_match(line, path):
+                rule = line.split()
+                if len(rule) != 6 or rule[0] != "-w" or rule[1].rstrip("/") != path:
+                    return False
+                fields = dict(zip(rule[2::2], rule[3::2]))
+                return set(fields.get("-p", "")) == {"w", "a"} and fields.get("-k") == "cronjobs"
+
+
+            def useradd_match(line):
+                rule = line.replace("auid!=-1", "auid!=unset").replace("auid!=4294967295", "auid!=unset")
+                fields = rule.split()
+                if len(fields) != 12:
+                    return False
+                rule_fields = set(zip(fields[::2], fields[1::2]))
+                expected = USERADD_RULE.split()
+                return rule_fields == set(zip(expected[::2], expected[1::2]))
+
+
+            def audit(module, backups):
+                cron = module.params["audit_cron"]
+                useradd = module.params["audit_useradd"]
+                target = "/etc/audit/rules.d/58-stig-execution.rules"
+                expected = []
+                statuses = {}
+                if cron:
+                    if all(os.path.isdir(path) for path in CRON_WATCHES):
+                        for path in CRON_WATCHES:
+                            expected.append(("V-274877", "-w {}/ -p wa -k cronjobs".format(path),
+                                             lambda line, watch=path: cron_match(line, watch)))
+                    else:
+                        statuses["V-274877"] = "One or both cron directories are absent; verify the cron service and applicability."
+                if useradd:
+                    if os.path.isfile("/usr/sbin/useradd"):
+                        expected.append(("V-288831", USERADD_RULE, useradd_match))
+                    else:
+                        statuses["V-288831"] = "The useradd executable is absent; verify shadow-utils and applicability."
+                auditctl = module.get_bin_path("auditctl")
+                augenrules = module.get_bin_path("augenrules")
+                if expected and (not auditctl or not augenrules or not active(module, "auditd.service")):
+                    for control, _, _ in expected:
+                        statuses[control] = "Needs an installed, running auditd and augenrules-managed policy."
+                    expected = []
+                if not expected:
+                    return False, (statuses, False)
+                unit = command(module, ["systemctl", "cat", "auditd.service"])
+                if not re.search(r"^ExecStartPost\s*=.*\baugenrules\s+--load\b", unit, re.M):
+                    for control, _, _ in expected:
+                        statuses[control] = "auditd does not advertise augenrules on startup; configure the authoritative audit rules source."
+                    return False, (statuses, False)
+                files = sorted(glob.glob("/etc/audit/rules.d/*.rules"))
+                persistent = [line for path in files for line in read(path).splitlines()]
+                missing = [line for _, line, match in expected if not any(match(config) for config in persistent)]
+                runtime = command(module, [auditctl, "-l"]).splitlines()
+                missing_live = any(not any(match(line) for line in runtime) for _, _, match in expected)
+                kernel_status = command(module, [auditctl, "-s"])
+                if re.search(r"^enabled\s+0\s*$", kernel_status, re.M):
+                    for control, _, _ in expected:
+                        statuses[control] = "Kernel auditing is disabled. Review the boot and audit policy before applying rules."
+                    return False, (statuses, False)
+                immutable = bool(re.search(r"^enabled\s+2\s*$", kernel_status, re.M))
+
+                changed = False
+                if missing:
+                    old = read(target, missing=True)
+                    content = old.rstrip("\r\n") + ("\n" if old else "") + "\n".join(missing) + "\n"
+                    changed = write(module, target, content, 0o600, backups)
+                reload_needed = changed or missing_live
+                if not immutable and not module.check_mode and reload_needed:
+                    command(module, [augenrules, "--load"])
+                    runtime = command(module, [auditctl, "-l"]).splitlines()
+                pending = False
+                for control in {rule for rule, _, _ in expected}:
+                    checks = [match for rule, _, match in expected if rule == control]
+                    live = all(any(match(line) for line in runtime) for match in checks)
+                    staged = all(any(match(line) for line in persistent) for match in checks)
+                    if live and (staged or not module.check_mode):
+                        statuses[control] = "Persistent and loaded audit rules verified."
+                    elif module.check_mode:
+                        statuses[control] = "Check mode. Would stage or load missing rules."
+                    elif immutable:
+                        pending = True
+                        statuses[control] = "Persistent rules staged. Immutable audit policy requires a reboot."
+                    else:
+                        statuses[control] = "Persistent rule exists but kernel output did not verify it. Review audit rule ordering and exclusions."
+                return changed or (reload_needed and not immutable), (statuses, pending)
+
+
+            def audit_modes(module, backups):
+                paths = ["/etc/audit/audit.rules", "/etc/audit/auditd.conf"]
+                paths += sorted(glob.glob("/etc/audit/rules.d/*.rules"))
+                missing = []
+                changed = False
+                for path in paths:
+                    if not os.path.lexists(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                        missing.append(path)
+                        continue
+                    current = stat.S_IMODE(os.lstat(path).st_mode)
+                    target = current & 0o600
+                    if target != current:
+                        if not module.check_mode:
+                            os.chmod(path, target)
+                        changed = True
+                summary = "Existing regular audit configuration files restricted to mode 0600 or less."
+                if missing:
+                    summary += " Missing or non-regular paths require review: " + ", ".join(missing)
+                return changed, (summary, False)
+
+
+            def audit_forwarding(module, backups):
+                host = module.params["collector"]
+                port = module.params["collector_port"]
+                source = module.params["audit_log_path"]
+                target = "/etc/rsyslog.d/61-stig-audit-forward.conf"
+                if not host or not module.params["plain_tcp_approved"]:
+                    return False, ("Needs an approved remote collector and transport. Use an existing TLS audit pipeline or explicitly approve protected plaintext TCP.", False)
+                try:
+                    host_ip = ipaddress.ip_address(host)
+                    if "%" in host or host_ip.is_loopback or host_ip.is_unspecified or host_ip.is_multicast:
+                        raise ValueError("collector must be a remote unicast IP or DNS name")
+                except ValueError:
+                    labels = host.rstrip(".").split(".")
+                    if (len(host) > 253 or re.fullmatch(r"[\d.]+", host)
+                            or host.rstrip(".").lower() in {"localhost", "localhost.localdomain"}
+                            or any(not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label) for label in labels)):
+                        raise ValueError("Use a remote unicast IP address or DNS name for the collector")
+                if not 1 <= port <= 65535:
+                    raise ValueError("collector_port must be between 1 and 65535")
+                if not re.fullmatch(r"/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*", source):
+                    raise ValueError("Use a literal absolute audit log path")
+                if not os.path.isfile(source):
+                    return False, ("Audit log file is missing; verify auditd log_file and your approved path.", False)
+                for path in ("/etc/audit/plugins.d/au-remote.conf", "/etc/audisp/plugins.d/au-remote.conf"):
+                    if os.path.isfile(path) and re.search(r"^[ \t]*active[ \t]*=[ \t]*yes\b", read(path), re.I | re.M):
+                        return False, ("An active remote audit plugin was found. Verify the existing collector and avoid duplicate forwarding.", False)
+                main = "/etc/rsyslog.conf"
+                executable = module.get_bin_path("rsyslogd")
+                if not executable or not os.path.isfile(main) or not active(module, "rsyslog.service"):
+                    return False, ("Needs installed and active rsyslog. Existing audit forwarding should be validated first.", False)
+                main_text = read(main)
+                includes = [line for line in main_text.splitlines() if not line.lstrip().startswith("#")]
+                if not any("/etc/rsyslog.d/*.conf" in line for line in includes):
+                    return False, ("The standard rsyslog drop-in path is not referenced; check the active rsyslog include layout.", False)
+                other = "\n".join(read(path) for path in [main] + sorted(glob.glob("/etc/rsyslog.d/*.conf"))
+                                  if path != target)
+                existing = "\n".join(line for line in other.splitlines() if not line.lstrip().startswith("#"))
+                if source in existing:
+                    return False, ("An existing rsyslog input references the audit log. Verify its remote destination and delivery.", False)
+                if not re.search(r"(?:\bworkDirectory\s*=|\$WorkDirectory\s+)", existing, re.I):
+                    return False, ("Configure a writable rsyslog work directory for state and retry queues.", False)
+                have_imfile = re.search(r"(?:load\s*=\s*[\"']imfile[\"']|\$ModLoad\s+imfile\b)", existing, re.I)
+                content = "# Managed by the RHEL 8 STIG remediation playbook.\n"
+                if not have_imfile:
+                    content += 'module(load="imfile")\n'
+                content += '''ruleset(name="stig_audit_forward") {{
+                action(type="omfwd" target="{host}" port="{port}" protocol="tcp"
+                       queue.type="LinkedList" queue.filename="stig-audit-forward"
+                       queue.maxDiskSpace="512m" queue.saveOnShutdown="on"
+                       action.resumeRetryCount="-1")
+            }}
+            input(type="imfile" File="{source}" Tag="stig-audit:"
+                  PersistStateInterval="100" ruleset="stig_audit_forward")
+            '''.format(host=host, port=port, source=source)
+                existed = os.path.lexists(target)
+                old = read(target, missing=True)
+                if existed and not old.startswith("# Managed by the RHEL 8 STIG remediation playbook."):
+                    return False, ("The intended rsyslog drop-in is already used by site configuration.", False)
+                changed = write(module, target, content, 0o640, backups)
+                if changed and not module.check_mode:
+                    restart_attempted = False
+                    try:
+                        command(module, [executable, "-N1", "-f", main])
+                        restart_attempted = True
+                        command(module, ["systemctl", "restart", "rsyslog.service"])
+                        if not active(module, "rsyslog.service"):
+                            raise ValueError("rsyslog did not remain active")
+                    except ValueError:
+                        restore(module, target, old, existed)
+                        if restart_attempted:
+                            command(module, ["systemctl", "restart", "rsyslog.service"])
+                        raise
+                return changed, ("Audit file forwarding configured. Verify SELinux access, network delivery, rotation and a matching event at the collector.", False)
+
+
+            def fapolicyd(module, backups):
+                enable = module.params["enable_fapolicyd"]
+                enforce = module.params["enforce_fapolicyd"]
+                reviewed = module.params["fapolicyd_reviewed"]
+                results = {}
+                config = "/etc/fapolicyd/fapolicyd.conf"
+                cli = module.get_bin_path("fapolicyd-cli")
+                if not cli or not os.path.isfile(config):
+                    message = "Package absent. Install fapolicyd from an approved RHEL repository and stage the site policy."
+                    if enable:
+                        results["V-244545"] = message
+                    if enforce:
+                        results["V-244546"] = message
+                    return False, (results, False)
+                old = read(config)
+                values = re.findall(r"^[ \t]*permissive[ \t]*=[ \t]*([01])[ \t]*(?:#.*)?$", old, re.M)
+                permissive = values == ["1"]
+                service = "fapolicyd.service"
+                running = active(module, service)
+                enabled = module.run_command(["systemctl", "is-enabled", "--quiet", service])[0] == 0
+                changed = False
+                if enforce:
+                    compiled = "/etc/fapolicyd/compiled.rules"
+                    rules = [line.strip() for line in read(compiled, missing=True).splitlines()
+                             if line.strip() and not line.lstrip().startswith("#")]
+                    final_deny = bool(rules and re.fullmatch(r"deny(?:_audit|_log|_syslog)?\s+perm=any\s+all\s*:\s*all", rules[-1]))
+                    early_allow = any(re.fullmatch(r"allow(?:_audit|_log|_syslog)?\s+perm=any\s+all\s*:\s*all", rule)
+                                      for rule in rules[:-1])
+                    if not reviewed:
+                        results["V-244546"] = "Review and test the compiled application allowlist and Ansible in permissive mode first."
+                    elif not final_deny or early_allow:
+                        results["V-244546"] = "Requires a reviewed compiled policy with a final deny-all rule and no unconditional allow-all."
+                    elif not running:
+                        results["V-244546"] = "Start fapolicyd with its reviewed permissive configuration, test the host, then enable enforcement."
+                    else:
+                        # Read-only validation on versions with compiled.rules and fagenrules.
+                        code, output, error = module.run_command(["fagenrules", "--check"], environ_update={"LC_ALL": "C"})
+                        if code or not re.search(r"no change", output + error, re.I):
+                            results["V-244546"] = "Compiled rules could not be confirmed current. Regenerate them from the reviewed rules.d sources."
+                        else:
+                            content = update_setting(old, r"permissive\s*=", "permissive = 0")
+                            changed = write(module, config, content, 0o640, backups)
+                            if changed and not module.check_mode:
+                                try:
+                                    command(module, [cli, "--check-config"])
+                                    command(module, ["systemctl", "restart", service])
+                                    if not active(module, service):
+                                        raise ValueError("fapolicyd did not remain active")
+                                except ValueError:
+                                    restore(module, config, old, True)
+                                    command(module, ["systemctl", "restart", service])
+                                    raise
+                            results["V-244546"] = "Enforcement and terminal deny staged; verify policy and allowed workload executions." if module.check_mode else "Active service has enforcing configuration and a reviewed terminal deny rule; validate approved workloads."
+                if enable:
+                    if not running and not permissive:
+                        results["V-244545"] = "Stage permissive = 1 before starting an inactive daemon, then exercise representative workloads."
+                    elif not (running and enabled):
+                        command(module, [cli, "--check-config"])
+                        if not module.check_mode:
+                            command(module, ["systemctl", "enable", "--now", service])
+                            if not active(module, service):
+                                raise ValueError("fapolicyd did not remain active")
+                        changed = True
+                        results["V-244545"] = "fapolicyd enabled and started." if not module.check_mode else "Would enable and start fapolicyd."
+                    else:
+                        results["V-244545"] = "fapolicyd is enabled and active."
+                return changed, (results, False)
+
+
+            def main():
+                actions = {
+                    "shadow": shadow, "repositories": repositories, "gdm": gdm, "cad": cad,
+                    "logind": logind, "tmout": tmout, "kernel": kernel, "audit": audit,
+                    "audit_modes": audit_modes, "audit_forwarding": audit_forwarding, "fapolicyd": fapolicyd,
+                }
+                module = AnsibleModule(
+                    argument_spec={
+                        "action": {"type": "str", "choices": list(actions), "required": True},
+                        "backup": {"type": "bool", "default": True},
+                        "version": {"type": "str", "default": "8.0"},
+                        "architecture": {"type": "str", "default": ""},
+                        "repo_files": {"type": "list", "elements": "str", "default": []},
+                        "cloud_exception": {"type": "bool", "default": False},
+                        "audit_cron": {"type": "bool", "default": False},
+                        "audit_useradd": {"type": "bool", "default": False},
+                        "collector": {"type": "str", "default": ""},
+                        "collector_port": {"type": "int", "default": 514},
+                        "plain_tcp_approved": {"type": "bool", "default": False},
+                        "audit_log_path": {"type": "path", "default": "/var/log/audit/audit.log"},
+                        "enable_fapolicyd": {"type": "bool", "default": False},
+                        "enforce_fapolicyd": {"type": "bool", "default": False},
+                        "fapolicyd_reviewed": {"type": "bool", "default": False},
+                    },
+                    supports_check_mode=True,
+                )
+                backups = []
+                try:
+                    changed, (result, pending) = actions[module.params["action"]](module, backups)
+                except (OSError, ValueError) as error:
+                    module.fail_json(msg=str(error), backup_files=backups)
+                module.exit_json(changed=changed, result=result, reboot_required=pending, backup_files=backups)
+
+
+            if __name__ == "__main__":
+                main()
+          files/auth_config.py: !unsafe |
+            #!/usr/libexec/platform-python
+            """Apply selected authentication controls with RHEL's platform Python."""
+
+            import configparser
+            import contextlib
+            import fcntl
+            import json
+            import os
+            import re
+            import shutil
+            import stat
+            import subprocess
+            import sys
+            import tempfile
+            import uuid
+            from pathlib import Path
+
+
+            PAM_FILES = {
+                "system-auth": "-s",
+                "password-auth": "-p",
+                "smartcard-auth": "-c",
+            }
+            PAM_CONTROLS = {
+                "V-244541": ("password-auth", "without-nullok"),
+                "V-268322": ("system-auth", "without-nullok"),
+                "V-244533": ("system-auth", "with-faillock"),
+                "V-244534": ("password-auth", "with-faillock"),
+                "V-251713": ("system-auth", "pwquality"),
+            }
+            PAM_LINE = re.compile(
+                r"^\s*-?(auth|account|password|session)\s+(\[[^\]]+\]|\S+)\s+(\S+)(.*)$"
+            )
+            SSSD_MAIN = Path("/etc/sssd/sssd.conf")
+            SSSD_CA = Path("/etc/sssd/pki/sssd_auth_ca_db.pem")
+            SUDO_MAIN = Path("/etc/sudoers")
+            SUDO_ENTRY = re.compile(r"^/etc/sudoers(?:\.d/[A-Za-z0-9_-]+)?$")
+
+
+            def command(*args):
+                environment = dict(os.environ, LC_ALL="C")
+                return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      universal_newlines=True, env=environment)
+
+
+            def require_command(*args):
+                result = command(*args)
+                if result.returncode:
+                    raise ValueError("{} {} failed (exit {})".format(
+                        os.path.basename(args[0]), args[1], result.returncode))
+                return result.stdout
+
+
+            def active_pam(contents):
+                return [line.partition("#")[0].split() for line in contents.splitlines()
+                        if PAM_LINE.match(line)]
+
+
+            def pam_has(contents, feature):
+                entries = [match.groups() for match in map(PAM_LINE.match, contents.splitlines()) if match]
+                if not entries:
+                    return False
+                if feature == "without-nullok":
+                    return not any("nullok" in args.partition("#")[0].lower().split()
+                                   for _, _, _, args in entries)
+                if feature == "with-faillock":
+                    unix = [i for i, (kind, _, mod, _) in enumerate(entries)
+                            if kind == "auth" and os.path.basename(mod) == "pam_unix.so"]
+                    faillock = [(i, kind, control, args.partition("#")[0].split())
+                                for i, (kind, control, mod, args) in enumerate(entries)
+                                if os.path.basename(mod) == "pam_faillock.so"]
+                    return bool(unix) and (
+                        any(kind == "auth" and control == "required" and "preauth" in args and i < unix[0]
+                            for i, kind, control, args in faillock)
+                        and any(kind == "auth" and control == "required" and "authfail" in args and i > unix[0]
+                                for i, kind, control, args in faillock)
+                        and any(kind == "account" and control == "required" for _, kind, control, _ in faillock)
+                    )
+                if feature == "with-smartcard":
+                    return any(kind == "auth" and os.path.basename(mod) == "pam_sss.so"
+                               and {"try_cert_auth", "require_cert_auth"}.intersection(
+                                   args.partition("#")[0].split())
+                               for kind, _, mod, args in entries)
+                return any(kind == "password" and control == "required" and
+                           os.path.basename(mod) == "pam_pwquality.so" for kind, control, mod, _ in entries)
+
+
+            def read_pam():
+                files = {name: Path("/etc/pam.d") / name for name in PAM_FILES}
+                return {name: path.read_text() if path.is_file() else "" for name, path in files.items()}
+
+
+            def test_profile(profile, features, files):
+                return {name: require_command("authselect", "test", profile, PAM_FILES[name], *features)
+                        for name in files}
+
+
+            def feature_plan(before, requested, smartcard):
+                current = require_command("authselect", "current", "--raw").split()
+                if not current:
+                    raise ValueError("authselect has no selected profile")
+                require_command("authselect", "check")
+                profile, features = current[0], current[1:]
+                available = set(require_command("authselect", "list-features", profile).split())
+                desired = [(feature, [rule for rule in requested if PAM_CONTROLS[rule][1] == feature])
+                           for feature in ("without-nullok", "with-faillock")]
+                if smartcard:
+                    desired.append(("with-smartcard", ["V-230372"]))
+                pending = {}
+                planned = []
+                for feature, rules in desired:
+                    if not rules:
+                        continue
+                    wanted = ("system-auth", "smartcard-auth") if feature == "with-smartcard" else tuple(
+                        PAM_CONTROLS[rule][0] for rule in rules)
+                    if all(pam_has(before[name], feature) for name in wanted):
+                        continue
+                    if feature not in available or feature in features:
+                        for rule in rules:
+                            pending[rule] = "Review: current profile needs an administrator-maintained PAM template"
+                        continue
+                    # The supported profile switches may affect both authentication stacks.
+                    files = tuple(PAM_FILES) if feature == "with-smartcard" else ("system-auth", "password-auth")
+                    previous = test_profile(profile, features + planned, files)
+                    candidate = test_profile(profile, features + planned + [feature], files)
+                    if feature != "with-smartcard" and any(active_pam(previous[name]) != active_pam(candidate[name])
+                                                           for name in files if name not in wanted):
+                        for rule in rules:
+                            pending[rule] = "Review: enable the paired STIG switch or edit a custom authselect profile"
+                        continue
+                    if not all(pam_has(candidate[name], feature) for name in wanted):
+                        for rule in rules:
+                            pending[rule] = "Review: proposed authselect feature did not produce the required PAM stack"
+                        continue
+                    planned.append(feature)
+                return profile, features, planned, pending
+
+
+            def update_pam(options, statuses, smartcard):
+                requested = [rule for rule in PAM_CONTROLS if options["enabled"].get(rule)]
+                if options["version"].split(".")[:2] in (["8", "0"], ["8", "1"]) and "V-244534" in requested:
+                    requested.remove("V-244534")
+                    statuses["V-244534"] = "Not applicable on RHEL 8.0 and 8.1"
+                if not requested and not smartcard:
+                    return False, False, ""
+                before = read_pam()
+                eligible = [rule for rule in requested if PAM_CONTROLS[rule][1] != "pwquality"]
+                try:
+                    profile, features, planned, pending = feature_plan(before, eligible, smartcard)
+                except (OSError, ValueError) as error:
+                    for rule in requested:
+                        name, feature = PAM_CONTROLS[rule]
+                        statuses[rule] = ("Active PAM directives verified; review ownership/persistence"
+                                          if pam_has(before[name], feature) else "Review: {}".format(error))
+                    if smartcard:
+                        statuses["V-230372"] = "Review: a valid authselect-managed smart-card profile is required"
+                    return False, False, ""
+
+                backup = ""
+                active = before
+                if planned:
+                    affected = ["system-auth", "password-auth"]
+                    if "with-smartcard" in planned:
+                        affected.append("smartcard-auth")
+                    active.update(test_profile(profile, features + planned, affected))
+                    expected = [(PAM_CONTROLS[rule][0], PAM_CONTROLS[rule][1]) for rule in eligible
+                                if rule not in pending]
+                    if smartcard and "V-230372" not in pending:
+                        expected += [(name, "with-smartcard") for name in ("system-auth", "smartcard-auth")]
+                    if not all(pam_has(active[name], feature) for name, feature in expected):
+                        raise ValueError("combined authselect feature preview failed PAM verification")
+                    if not options["check"]:
+                        backup = "rhel8-stig-" + uuid.uuid4().hex
+                        try:
+                            require_command("authselect", "select", profile, "--backup=" + backup,
+                                            *(features + planned))
+                            require_command("authselect", "check")
+                            active = read_pam()
+                            if not all(pam_has(active[name], feature) for name, feature in expected):
+                                raise ValueError("generated PAM verification failed")
+                        except (OSError, ValueError):
+                            if (Path("/var/lib/authselect/backups") / backup).exists():
+                                require_command("authselect", "backup-restore", backup)
+                            raise
+
+                for rule in requested:
+                    name, feature = PAM_CONTROLS[rule]
+                    if pam_has(active[name], feature):
+                        statuses[rule] = ("Would satisfy PAM directives" if options["check"] and planned
+                                          else "Active PAM directives verified")
+                    elif rule in pending:
+                        statuses[rule] = pending[rule]
+                    elif rule == "V-251713":
+                        requisite = re.search(r"(?m)^\s*password\s+requisite\s+(?:/\S+/)?pam_pwquality\.so(?:\s|$)",
+                                              active[name])
+                        statuses[rule] = ("Review: active requisite pam_pwquality enforces complexity; the V2R9 "
+                                          "example uses required." if requisite else
+                                          "Review: add password required pam_pwquality.so to the applicable authselect "
+                                          "template after reviewing the PAM control flow.")
+                    else:
+                        statuses[rule] = "Review: active PAM stack did not match the baseline"
+                if smartcard and "V-230372" in pending:
+                    statuses["V-230372"] = pending["V-230372"]
+                card_pam = all(pam_has(active[name], "with-smartcard")
+                               for name in ("system-auth", "smartcard-auth"))
+                return bool(planned), card_pam, backup
+
+
+            def load_sssd(files):
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                for path in files:
+                    parser.read_string(path.read_text(), str(path))
+                return parser
+
+
+            def sssd_snippets():
+                return [path for path in sorted(SSSD_MAIN.parent.glob("conf.d/*.conf"))
+                        if not path.name.startswith(".") and path.is_file()]
+
+
+            def ocsp_policy(current):
+                keys_to_remove = {"no_ocsp", "no_verification", "soft_ocsp", "ocsp_dgst"}
+                options = [option.strip() for option in current.split(",") if option.strip()]
+                return ", ".join(["ocsp_dgst=sha1"] + [option for option in options
+                                 if option.partition("=")[0].strip().lower() not in keys_to_remove])
+
+
+            def edit_ini(contents, section, name, value):
+                lines = contents.splitlines()
+                heading = re.compile(r"^\s*\[([^]]+)\]\s*$")
+                setting = re.compile(r"^\s*" + re.escape(name) + r"\s*=\s*(.*?)\s*$", re.I)
+                headers = [(i, match.group(1)) for i, match in enumerate(map(heading.match, lines)) if match]
+                matching = [i for i, (_, label) in enumerate(headers) if label == section]
+                wanted = "{} = {}".format(name, value)
+                if len(matching) > 1:
+                    raise ValueError("duplicate [{}] sections in sssd.conf".format(section))
+                if not matching:
+                    return contents.rstrip("\n") + "\n\n[{}]\n{}\n".format(section, wanted)
+                offset = matching[0]
+                start = headers[offset][0] + 1
+                end = headers[offset + 1][0] if offset + 1 < len(headers) else len(lines)
+                found = False
+                edited = []
+                for line in lines[start:end]:
+                    match = setting.match(line)
+                    if not match:
+                        edited.append(line)
+                        continue
+                    if not found and match.group(1) == value:
+                        edited.append(line)
+                    else:
+                        edited.append("# STIG previous: " + line)
+                        if not found:
+                            edited.append(wanted)
+                    found = True
+                if not found:
+                    edited.insert(0, wanted)
+                if lines[start:end] == edited:
+                    return contents
+                return "\n".join(lines[:start] + edited + lines[end:]) + "\n"
+
+
+            def atomic_write(path, contents):
+                file_stat = path.lstat()
+                if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_uid != 0 or file_stat.st_nlink != 1:
+                    raise ValueError("{} must be a single-link root-owned regular file".format(path))
+                with tempfile.NamedTemporaryFile(prefix=".stig-", dir=str(path.parent), delete=False) as temp:
+                    temporary = Path(temp.name)
+                    try:
+                        temp.write(contents.encode())
+                        temp.flush()
+                        os.fsync(temp.fileno())
+                        os.chown(str(temporary), file_stat.st_uid, file_stat.st_gid)
+                        shutil.copystat(str(path), str(temporary))
+                        os.utime(str(temporary), None)
+                        os.replace(str(temporary), str(path))
+                    finally:
+                        if temporary.exists():
+                            temporary.unlink()
+
+
+            def backup_files(files, keep):
+                if not keep:
+                    return ""
+                root = Path("/var/lib/rhel8-stig/auth-backups")
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if root.is_symlink() or root.stat().st_uid != 0 or (root.stat().st_mode & 0o077):
+                    raise ValueError("{} must be a private root-owned directory".format(root))
+                destination = Path(tempfile.mkdtemp(dir=str(root)))
+                for path in files:
+                    backup = destination / path.relative_to("/")
+                    backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    shutil.copy2(str(path), str(backup))
+                return str(destination)
+
+
+            def update_sssd(options, statuses, card_pam):
+                rules = [rule for rule in ("V-230376", "V-230274", "V-230372")
+                         if options["enabled"].get(rule)]
+                if not rules:
+                    return False
+                if "V-230372" in rules and not (options["smartcard_ready"] and card_pam):
+                    statuses.setdefault("V-230372", "Review: provision and test the approved trust, card mapping "
+                                       "and recovery access before setting stig_sssd_smartcard_ready")
+                    rules.remove("V-230372")
+                if not rules:
+                    return False
+                if not SSSD_MAIN.is_file() or SSSD_MAIN.is_symlink():
+                    for rule in rules:
+                        statuses[rule] = "Review applicability: no regular SSSD configuration file"
+                    return False
+                snippets = sssd_snippets()
+                effective = load_sssd([SSSD_MAIN] + snippets)
+                overrides = load_sssd(snippets)
+                main = load_sssd([SSSD_MAIN])
+                original = SSSD_MAIN.read_text()
+                updated = original
+                candidates = {}
+                uses_card = effective.getboolean("pam", "pam_cert_auth", fallback=False) or "V-230372" in rules
+
+                if "V-230376" in rules:
+                    raw_domains = effective.get("sssd", "domains", fallback="")
+                    domains = {domain.strip().lower() for domain in raw_domains.split(",") if domain.strip()}
+                    caching = any(effective.getboolean(name, "cache_credentials", fallback=False)
+                                  for name in effective.sections()
+                                  if name.startswith("domain/") and (not domains or name[7:].lower() in domains))
+                    if not uses_card:
+                        statuses["V-230376"] = "Review applicability: SSSD PAM certificate authentication is disabled"
+                    elif caching:
+                        candidates["V-230376"] = ("pam", "offline_credentials_expiration", "1")
+                    else:
+                        statuses["V-230376"] = "SSSD credential caching is disabled for configured domains"
+                if "V-230274" in rules:
+                    if uses_card:
+                        current = effective.get("sssd", "certificate_verification", fallback="")
+                        candidates["V-230274"] = ("sssd", "certificate_verification", ocsp_policy(current))
+                    else:
+                        statuses["V-230274"] = "Review applicability: provision SSSD smart-card MFA or document alternate approved MFA"
+                if "V-230372" in rules:
+                    candidates["V-230372"] = ("pam", "pam_cert_auth", "True")
+
+                for rule, (section, key, value) in candidates.items():
+                    override = overrides.get(section, key, fallback=None)
+                    current = main.get(section, key, fallback=None)
+                    if override is not None and override.lower() != value.lower():
+                        statuses[rule] = "Review: an SSSD conf.d fragment overrides [{}] {}".format(section, key)
+                        continue
+                    if current is not None and current.lower() == value.lower():
+                        statuses[rule] = "SSSD [{}] {} already configured".format(section, key)
+                        continue
+                    updated = edit_ini(updated, section, key, value)
+                    statuses[rule] = ("Would set" if options["check"] else "Configured") + \
+                        " SSSD [{}] {}".format(section, key)
+                if updated == original:
+                    return False
+                require_command("sssctl", "config-check")
+                if options["check"]:
+                    return True
+
+                backup = backup_files([SSSD_MAIN], options["keep_backups"])
+                running = command("systemctl", "is-active", "--quiet", "sssd.service").returncode == 0
+                atomic_write(SSSD_MAIN, updated)
+                try:
+                    require_command("sssctl", "config-check")
+                    if running:
+                        require_command("systemctl", "restart", "sssd.service")
+                        require_command("systemctl", "is-active", "sssd.service")
+                except (OSError, ValueError):
+                    atomic_write(SSSD_MAIN, original)
+                    if running:
+                        require_command("systemctl", "restart", "sssd.service")
+                    raise
+                for rule in candidates:
+                    if statuses[rule].startswith("Configured"):
+                        statuses[rule] += (", running SSSD restarted" if running else ", SSSD service was inactive")
+                        if backup:
+                            statuses[rule] += ", backup " + backup
+                return True
+
+
+            def sudo_without_nopasswd(contents):
+                # Only edit sudoers tags outside quoted text, comments and escapes.
+                token = re.compile(r'"(?:[^"\\]|\\.)*"|\\.|#(?!\d).*|'
+                                   r'(?P<tag>(?<=[=),:])[ \t]*NOPASSWD)(?=[ \t]*:)', re.I)
+
+                def replace(match):
+                    return re.sub("NOPASSWD", "PASSWD", match.group(), flags=re.I) if match.group("tag") \
+                        else match.group()
+
+                return token.sub(replace, contents)
+
+
+            def update_sudo(options, statuses):
+                if options["enabled"].get("V-272484"):
+                    statuses["V-272484"] = ("Manual: validate designated sudo subjects and SELinux login mappings. "
+                                           "Use TYPE=sysadm_t ROLE=sysadm_r on their approved existing sudo grants.")
+                if not options["enabled"].get("V-230271"):
+                    return False
+                selected_paths = options["sudo_paths"]
+                if not options["sudo_access_verified"] or not selected_paths:
+                    statuses["V-230271"] = ("Review: supply approved stig_sudo_rewrite_paths and confirm access "
+                                           "with stig_sudo_password_access_verified before rewriting sudo tags")
+                    return False
+                if not isinstance(selected_paths, list) or any(not isinstance(path, str) or
+                                                               not SUDO_ENTRY.fullmatch(path)
+                                                               for path in selected_paths):
+                    raise ValueError("sudo rewrites require explicit paths to /etc/sudoers or active sudoers.d files")
+                validation = require_command("visudo", "-c")
+                parsed = {line.rsplit(":", 1)[0].strip() for line in validation.splitlines()
+                          if line.endswith(": parsed OK")}
+                if parsed and any(path not in parsed for path in selected_paths):
+                    raise ValueError("a selected file is not included in the active sudoers configuration")
+                files = {path: path.read_text() for path in map(Path, selected_paths)}
+                edits = {path: sudo_without_nopasswd(contents) for path, contents in files.items()}
+                edits = {path: contents for path, contents in edits.items() if contents != files[path]}
+                if not edits:
+                    statuses["V-230271"] = ("No replaceable NOPASSWD tags found in the approved files. "
+                                           "Review other local rules, continuations and identity-provider sudo rules.")
+                    return False
+                if options["check"]:
+                    statuses["V-230271"] = "Would replace NOPASSWD tags in {} approved file(s)".format(len(edits))
+                    return True
+                backup = backup_files(edits, options["keep_backups"])
+                written = []
+                try:
+                    for path, contents in edits.items():
+                        atomic_write(path, contents)
+                        written.append(path)
+                    require_command("visudo", "-c")
+                except (OSError, ValueError):
+                    for path in reversed(written):
+                        atomic_write(path, files[path])
+                    raise
+                statuses["V-230271"] = ("Validated replacement of NOPASSWD tags in {} approved file(s). "
+                                       "Review any other local and identity-provider sudo rules.").format(len(edits))
+                if backup:
+                    statuses["V-230271"] += " Backup " + backup
+                return True
+
+
+            @contextlib.contextmanager
+            def rollout_lock(check):
+                if check:
+                    yield
+                    return
+                with open("/run/lock/rhel8-stig-auth.lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    yield
+
+
+            def main(options):
+                statuses = {}
+                changed = False
+                smartcard = bool(options["enabled"].get("V-230372") and options["smartcard_ready"])
+                with rollout_lock(options["check"]):
+                    if smartcard:
+                        try:
+                            if not SSSD_MAIN.is_file() or SSSD_MAIN.is_symlink() or not SSSD_CA.is_file():
+                                raise ValueError("existing SSSD configuration and approved CA bundle are required")
+                            require_command("sssctl", "config-check")
+                            require_command("openssl", "x509", "-in", str(SSSD_CA), "-noout", "-checkend", "0")
+                            overrides = load_sssd(sssd_snippets())
+                            if not overrides.getboolean("pam", "pam_cert_auth", fallback=True):
+                                raise ValueError("an SSSD conf.d fragment disables PAM certificate authentication")
+                        except (OSError, ValueError, configparser.Error) as error:
+                            smartcard = False
+                            statuses["V-230372"] = "Review: " + str(error)
+                    backup = ""
+                    card_pam = False
+                    try:
+                        changed, card_pam, backup = update_pam(options, statuses, smartcard)
+                    except (OSError, ValueError) as error:
+                        for rule in tuple(PAM_CONTROLS) + ("V-230372",):
+                            if options["enabled"].get(rule):
+                                statuses.setdefault(rule, "Review: {}".format(error))
+                    try:
+                        changed = update_sssd(options, statuses, card_pam) or changed
+                    except (OSError, ValueError, configparser.Error) as error:
+                        if smartcard and backup:
+                            result = command("authselect", "backup-restore", backup)
+                            for rule in PAM_CONTROLS:
+                                if rule in statuses and statuses[rule].startswith("Active PAM"):
+                                    statuses[rule] = ("Review: authselect backup restored after SSSD failure"
+                                                      if result.returncode == 0 else
+                                                      "Review: authselect rollback failed; check the PAM stack")
+                        for rule in ("V-230376", "V-230274", "V-230372"):
+                            if options["enabled"].get(rule):
+                                statuses[rule] = "Review: SSSD remediation failed: {}".format(error)
+                    try:
+                        changed = update_sudo(options, statuses) or changed
+                    except (OSError, ValueError) as error:
+                        statuses["V-230271"] = "Review: sudoers remediation failed: {}".format(error)
+                print(json.dumps({"changed": changed, "status": statuses}))
+
+
+            if __name__ == "__main__":
+                main(json.loads(sys.argv[1]))
+          files/storage_remediate.py: !unsafe |
+            #!/usr/bin/env python3
+            """RHEL 8 storage controls. Invoked with an Ansible-generated JSON policy."""
+
+            import collections
+            import datetime
+            import errno
+            import functools
+            import glob
+            import grp
+            import itertools
+            import json
+            import os
+            import pwd
+            import re
+            import shutil
+            import stat
+            import subprocess
+            import sys
+            import tempfile
+
+
+            KEEP_LOCAL = {"btrfs", "bcachefs", "ext2", "ext3", "ext4", "f2fs", "jfs", "xfs", "zfs"}
+            BLOCK_OPTIONS = re.compile(r"^\s*(blacklist|install)\s+usb[-_]storage(?:\s+(.*?))?\s*$")
+            USB_DRIVERS = re.compile(r"(?:^|/)(?:usb[-_]storage|uas)\.ko(?:\.[^\s]+)?(?:\s|$)", re.M)
+
+
+            def run(*argv):
+                return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+
+
+            def checked(*argv):
+                result = run(*argv)
+                if result.returncode:
+                    detail = (result.stderr or result.stdout).strip()
+                    raise ValueError("{} exited {}: {}".format(argv[0], result.returncode, detail[:500]))
+                return result.stdout
+
+
+            def unescape(value):
+                return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
+
+
+            def underneath(path, root):
+                return os.path.commonpath((path, root)) == root
+
+
+            def path_parts(path):
+                if not isinstance(path, str) or not path.startswith("/") or os.path.normpath(path) != path or path.startswith("//"):
+                    raise ValueError("Use a normalized absolute path: {!r}".format(path))
+                return path[1:].split("/") if path != "/" else []
+
+
+            def open_path(path):
+                """Open a stable Linux file reference without following any path component."""
+                parts = path_parts(path)
+                fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
+                try:
+                    for index, part in enumerate(parts):
+                        flags = os.O_PATH | os.O_NOFOLLOW
+                        if index < len(parts) - 1:
+                            flags |= os.O_DIRECTORY
+                        next_fd = os.open(part, flags, dir_fd=fd)
+                        os.close(fd)
+                        fd = next_fd
+                    return fd
+                except BaseException:
+                    os.close(fd)
+                    raise
+
+
+            def mount_inventory():
+                mounts = {}
+                with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as source:
+                    for line in source:
+                        left, right = line.rstrip("\n").split(" - ", 1)
+                        details = left.split()
+                        fs_type, device, _ = right.split(" ", 2)
+                        path = unescape(details[4])
+                        block = os.path.exists("/sys/dev/block/" + details[2]) or device.startswith("/dev/")
+                        mounts[path] = {"block": block, "local": block or fs_type in KEEP_LOCAL,
+                                        "options": set(details[5].split(",")), "device": unescape(device)}
+                return mounts
+
+
+            def mount_for(path, mounts):
+                while path not in mounts and path != "/":
+                    path = os.path.dirname(path)
+                return mounts.get(path, {})
+
+
+            def backup_file(path):
+                timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                backup = "{}.stig-{}.bak".format(path, timestamp)
+                source_stat = os.stat(path, follow_symlinks=False)
+                with open(path, "rb") as source, os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as destination:
+                    shutil.copyfileobj(source, destination)
+                    os.fchown(destination.fileno(), source_stat.st_uid, source_stat.st_gid)
+                    os.fchmod(destination.fileno(), stat.S_IMODE(source_stat.st_mode))
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                shutil.copystat(path, backup, follow_symlinks=False)
+                return backup
+
+
+            def read_config(path, allow_absent=False):
+                try:
+                    state = os.lstat(path)
+                except FileNotFoundError:
+                    if allow_absent:
+                        return "", None
+                    raise
+                if not stat.S_ISREG(state.st_mode) or state.st_uid != 0 or state.st_nlink != 1:
+                    raise ValueError("Review nonstandard config path {} (expected a root-owned regular file)".format(path))
+                with open(path, encoding="utf-8", errors="surrogateescape", newline="") as stream:
+                    return stream.read(), state
+
+
+            def write_config(path, text, original, state, backup, dry_run, validate=None):
+                if text == original:
+                    return False, ""
+                if dry_run:
+                    return True, ""
+                directory = os.path.dirname(path)
+                fd, candidate = tempfile.mkstemp(prefix=".rhel8-stig-", dir=directory)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+                        stream.write(text)
+                        if state:
+                            os.fchown(stream.fileno(), state.st_uid, state.st_gid)
+                            shutil.copystat(path, candidate, follow_symlinks=False)
+                        else:
+                            os.fchmod(stream.fileno(), 0o644)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if validate:
+                        validate(candidate)
+                    current, current_state = read_config(path, allow_absent=True)
+                    if (current != original or (current_state is None) != (state is None)
+                            or (state and not same_file(state, current_state))):
+                        raise ValueError("{} changed during the transaction".format(path))
+                    backup_path = backup_file(path) if state and backup else ""
+                    os.replace(candidate, path)
+                    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                    return True, backup_path
+                finally:
+                    if os.path.lexists(candidate):
+                        os.unlink(candidate)
+
+
+            def add_line(lines, value):
+                if lines and not lines[-1].endswith("\n"):
+                    lines[-1] += "\n"
+                lines.append(value + "\n")
+
+
+            def comment_line(rule, line, replacement):
+                ending = "\r\n" if line.endswith("\r\n") else "\n"
+                return "# STIG {} previous: {}{}{}".format(rule, line.rstrip("\r\n"), ending, replacement)
+
+
+            def fstab_entry(line):
+                return re.match(r"^\s*([^\s#]+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
+
+
+            def update_fstab(original, approved):
+                lines = original.splitlines(keepends=True)
+                entries = collections.defaultdict(list)
+                for index, line in enumerate(lines):
+                    match = fstab_entry(line)
+                    if match:
+                        entries[unescape(match.group(2))].append((index, match))
+                persistent = set()
+                changes = {}
+                unresolved = []
+                for path, records in entries.items():
+                    if len(records) != 1:
+                        if path in approved:
+                            unresolved.append("{} (multiple active fstab entries)".format(path))
+                        continue
+                    index, match = records[0]
+                    options = match.group(4).split(",")
+                    if "nodev" in options and "dev" not in options:
+                        persistent.add(path)
+                    elif path in approved:
+                        options = [option for option in options if option not in ("nodev", "dev")]
+                        options.append("nodev")
+                        start, end = match.span(4)
+                        line = lines[index]
+                        changes[index] = comment_line("V-230301", line, line[:start] + ",".join(options) + line[end:])
+                        persistent.add(path)
+                unresolved.extend("{} (no active fstab entry)".format(path) for path in approved - entries.keys())
+                for index, replacement in changes.items():
+                    lines[index] = replacement
+                return "".join(lines), persistent, unresolved
+
+
+            def nodev(policy, mounts):
+                targets = {path for path, entry in mounts.items() if entry["block"] and path != "/"}
+                requested = set(policy["nodev_mounts"])
+                for path in requested:
+                    path_parts(path)
+                path = "/etc/fstab"
+                original, state = read_config(path)
+                updated, persistent, unresolved = update_fstab(original, requested & targets)
+                unresolved.extend("{} (not a mounted non-root block filesystem)".format(path) for path in sorted(requested - targets))
+                unresolved.extend("{} (review its mount source/options)".format(path) for path in sorted(targets - persistent)
+                                  if not any(entry.startswith(path + " (") for entry in unresolved))
+                changed, backup = write_config(path, updated, original, state, policy["backup"], policy["dry_run"],
+                                               lambda candidate: checked("findmnt", "--verify", "--tab-file", candidate))
+                pending = [path for path in sorted(targets & persistent) if "nodev" not in mounts[path]["options"]]
+                return {"changed": changed, "reboot_required": bool(pending), "backup": backup,
+                        "detail": {"block_mounts": len(targets), "review": unresolved,
+                                   "nodev_pending_reboot": pending}}
+
+
+            def usb_mounted_devices():
+                devices = json.loads(checked("lsblk", "--json", "--paths", "--output", "NAME,TYPE,TRAN,MOUNTPOINT"))
+
+                def walk(entries, seen_usb=False):
+                    for entry in entries:
+                        on_usb = seen_usb or entry["tran"] == "usb"
+                        if on_usb and entry["mountpoint"]:
+                            yield entry["name"]
+                        yield from walk(entry.get("children", []), on_usb)
+
+                return sorted(set(walk(devices["blockdevices"])))
+
+
+            def usb_settings(original):
+                lines = original.splitlines(keepends=True)
+                canonical = {"install": "install usb-storage /bin/false", "blacklist": "blacklist usb-storage"}
+                seen = set()
+                for index, line in enumerate(lines):
+                    match = BLOCK_OPTIONS.fullmatch(line.partition("#")[0].strip())
+                    if not match:
+                        continue
+                    kind = match.group(1)
+                    if line.rstrip().endswith("\\"):
+                        raise ValueError("Review a continued USB modprobe directive before applying this control")
+                    if kind in seen:
+                        lines[index] = "# STIG V-230503 duplicate: " + line
+                    elif (kind == "install" and match.group(2) != "/bin/false") or (kind == "blacklist" and match.group(2)):
+                        ending = "\r\n" if line.endswith("\r\n") else "\n"
+                        lines[index] = comment_line("V-230503", line, canonical[kind] + ending)
+                    seen.add(kind)
+                for kind in ("install", "blacklist"):
+                    if kind not in seen:
+                        add_line(lines, canonical[kind])
+                return "".join(lines)
+
+
+            def usb_images(policy):
+                path = "/etc/dracut.conf.d/90-rhel8-stig-usb-storage.conf"
+                original, state = read_config(path, allow_absent=True)
+                setting = 'omit_drivers+=" usb-storage uas "'
+                config_lines = original.splitlines(keepends=True)
+                if setting not in (line.strip() for line in config_lines):
+                    add_line(config_lines, setting)
+                changed, backup = write_config(path, "".join(config_lines), original, state, policy["backup"], policy["dry_run"])
+                old = []
+                rebuilt = []
+                errors = []
+                backups = [backup] if backup else []
+                for image in sorted(glob.glob("/boot/initramfs-*.img")):
+                    if not re.fullmatch(r"/boot/initramfs-[^-].*\.img", image) or image.endswith("kdump.img"):
+                        continue
+                    try:
+                        includes_driver = USB_DRIVERS.search(checked("lsinitrd", image))
+                    except (OSError, ValueError) as exc:
+                        old.append(image)
+                        errors.append(str(exc))
+                        continue
+                    if not includes_driver:
+                        continue
+                    version = image[len("/boot/initramfs-"):-len(".img")]
+                    if not policy["usb_rebuild"] or version.startswith("0-rescue-") or not os.path.isdir("/lib/modules/" + version):
+                        old.append(image)
+                        continue
+                    if policy["dry_run"]:
+                        rebuilt.append(image)
+                        continue
+                    state = os.lstat(image)
+                    if not stat.S_ISREG(state.st_mode) or state.st_uid != 0 or state.st_nlink != 1:
+                        old.append(image)
+                        continue
+                    fd, candidate = tempfile.mkstemp(prefix=".rhel8-stig-usb-", suffix=".img", dir="/boot")
+                    os.close(fd)
+                    try:
+                        checked("dracut", "--force", "--omit-drivers", "usb-storage uas", candidate, version)
+                        if USB_DRIVERS.search(checked("lsinitrd", candidate)):
+                            raise ValueError("Generated initramfs still includes USB storage drivers: {}".format(image))
+                        os.chown(candidate, state.st_uid, state.st_gid)
+                        shutil.copystat(image, candidate, follow_symlinks=False)
+                        # Boot artifacts always get a rollback copy when explicitly rebuilt.
+                        backups.append(backup_file(image))
+                        os.replace(candidate, image)
+                        rebuilt.append(image)
+                    except (OSError, ValueError) as exc:
+                        old.append(image)
+                        errors.append(str(exc))
+                    finally:
+                        if os.path.exists(candidate):
+                            os.unlink(candidate)
+                return changed or bool(rebuilt), backups, old, rebuilt, errors
+
+
+            def disable_usb(policy):
+                in_use = usb_mounted_devices()
+                if in_use:
+                    return {"detail": {"review": ["USB-backed filesystems or swap are active: " + ", ".join(in_use)]}}
+                module = run("modinfo", "-F", "filename", "usb-storage")
+                if module.returncode == 0 and "builtin" in module.stdout.lower():
+                    return {"detail": {"review": ["Running kernel includes built-in USB storage; review kernel/boot configuration"]}}
+                # Avoid shadowing a same-named vendor config when no local blacklist file exists.
+                path = "/etc/modprobe.d/blacklist.conf"
+                if not os.path.lexists(path):
+                    path = "/etc/modprobe.d/90-rhel8-stig-usb-storage.conf"
+                original, state = read_config(path, allow_absent=True)
+                existing = checked("modprobe", "--showconfig")
+                blockers = collections.Counter(match.group(2) for match in map(BLOCK_OPTIONS.fullmatch, existing.splitlines())
+                                               if match and match.group(1) == "install" and match.group(2) != "/bin/false")
+                local = collections.Counter(match.group(2) for line in original.splitlines()
+                                            for match in [BLOCK_OPTIONS.fullmatch(line.partition("#")[0].strip())]
+                                            if match and match.group(1) == "install")
+                if blockers - local:
+                    return {"detail": {"review": ["A conflicting USB install directive exists outside " + path]}}
+                changed, backup = write_config(path, usb_settings(original), original, state, policy["backup"], policy["dry_run"])
+                try:
+                    if not policy["dry_run"]:
+                        effective = [match.groups() for match in map(BLOCK_OPTIONS.fullmatch, checked("modprobe", "--showconfig").splitlines()) if match]
+                        if ("install", "/bin/false") not in effective or not any(kind == "blacklist" for kind, _ in effective):
+                            raise ValueError("Effective modprobe configuration does not show both USB restrictions; review " + path)
+                    dracut_changed, image_backups, old, rebuilt, errors = usb_images(policy)
+                except (OSError, ValueError) as exc:
+                    return {"changed": changed, "detail": {"review": [str(exc)], "backups": [backup] if backup else []}}
+                loaded = any(os.path.isdir("/sys/module/" + module) for module in ("usb_storage", "uas"))
+                review = ["Inspect remaining boot image {} for USB drivers".format(image) for image in old] + errors
+                normal_old = [image for image in old if not image.startswith("/boot/initramfs-0-rescue-")]
+                return {"changed": changed or dracut_changed, "reboot_required": (changed or loaded or dracut_changed) and not normal_old,
+                        "detail": {"review": review, "loaded": loaded, "rebuilt_images": rebuilt,
+                                   "backups": ([backup] if backup else []) + image_backups}}
+
+
+            class ScanResult:
+                def __init__(self, sample_limit):
+                    self.sample_limit = sample_limit
+                    self.changed = 0
+                    self.open = 0
+                    self.samples = []
+                    self.adjustments = []
+
+                def record(self, path, reason):
+                    self.open += 1
+                    if len(self.samples) < self.sample_limit:
+                        self.samples.append({"path": path, "reason": reason})
+
+                def render(self, scope):
+                    detail = {"scope": scope, "adjusted": self.changed, "remaining_or_review": self.open,
+                              "samples": self.samples, "adjustment_samples": self.adjustments}
+                    if self.open:
+                        detail["review"] = ["{} paths or scan issues need review".format(self.open)]
+                    return {"changed": bool(self.changed), "detail": detail}
+
+                def adjust(self, path, previous, desired):
+                    self.changed += 1
+                    if len(self.adjustments) < self.sample_limit:
+                        self.adjustments.append({"path": path, "from": previous, "to": desired})
+
+
+            def same_file(first, second):
+                return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+
+
+            def edit_mode(path, state, mode, dry_run, result):
+                try:
+                    fd = open_path(path)
+                    try:
+                        actual = os.fstat(fd)
+                        if not same_file(state, actual) or stat.S_IMODE(state.st_mode) != stat.S_IMODE(actual.st_mode):
+                            result.record(path, "inode or permissions changed during scan")
+                        elif stat.S_ISLNK(actual.st_mode) or (not stat.S_ISDIR(actual.st_mode) and actual.st_nlink != 1):
+                            result.record(path, "symlink or hard-linked file needs explicit review")
+                        else:
+                            if not dry_run:
+                                os.chmod("/proc/self/fd/{}".format(fd), mode)
+                                if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+                                    result.record(path, "requested mode was not effective")
+                                    return
+                            result.adjust(path, "{:04o}".format(stat.S_IMODE(state.st_mode)), "{:04o}".format(mode))
+                    finally:
+                        os.close(fd)
+                except OSError as exc:
+                    if exc.errno != errno.ENOENT:
+                        result.record(path, str(exc))
+
+
+            def walk_tree(root, other_mounts, on_error, hidden=True):
+                def report(exc):
+                    if exc.errno != errno.ENOENT:
+                        on_error(exc.filename or root, str(exc))
+
+                # os.fwalk does not descend directory symlinks and provides stable stat dirfds.
+                for directory, subdirs, files, dir_fd in os.fwalk(root, follow_symlinks=False, onerror=report):
+                    names = subdirs + files
+                    if not hidden:
+                        names = [name for name in names if not name.startswith(".")]
+                    subdirs[:] = [name for name in subdirs if name in names and os.path.join(directory, name) not in other_mounts]
+                    for name in names:
+                        path = os.path.join(directory, name)
+                        if path in other_mounts:
+                            continue
+                        try:
+                            yield path, os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                        except OSError as exc:
+                            report(exc)
+
+
+            @functools.lru_cache(maxsize=None)
+            def id_exists(attribute, number):
+                try:
+                    if attribute == "owner":
+                        pwd.getpwuid(number)
+                    else:
+                        grp.getgrgid(number)
+                except KeyError:
+                    return False
+                return True
+
+
+            def ownership(path, attribute, value, state, dry_run, result):
+                try:
+                    if attribute == "owner":
+                        intended = pwd.getpwnam(value).pw_uid
+                    else:
+                        intended = grp.getgrnam(value).gr_gid
+                    fd = open_path(path)
+                    try:
+                        actual = os.fstat(fd)
+                        identity_field = "st_uid" if attribute == "owner" else "st_gid"
+                        if not same_file(state, actual) or getattr(state, identity_field) != getattr(actual, identity_field):
+                            result.record(path, "inode or ownership changed during scan")
+                        elif not stat.S_ISDIR(actual.st_mode) and (not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1):
+                            result.record(path, "special or hard-linked file needs explicit review")
+                        elif actual.st_mode & (stat.S_ISUID | stat.S_ISGID):
+                            result.record(path, "setuid or setgid object needs explicit review before chown")
+                        else:
+                            target = "/proc/self/fd/{}".format(fd)
+                            try:
+                                os.getxattr(target, "security.capability")
+                            except OSError as exc:
+                                if exc.errno not in (errno.ENODATA, errno.ENOTSUP):
+                                    raise
+                            else:
+                                result.record(path, "file capabilities need explicit review before chown")
+                                return
+                            uid, gid = (intended, -1) if attribute == "owner" else (-1, intended)
+                            if not dry_run:
+                                os.chown(target, uid, gid)
+                                current = os.fstat(fd)
+                                if (attribute == "owner" and current.st_uid != uid) or (attribute == "group" and current.st_gid != gid):
+                                    result.record(path, "requested ownership was not effective")
+                                    return
+                            result.adjust(path, getattr(state, identity_field), intended)
+                    finally:
+                        os.close(fd)
+                except (ValueError, TypeError, OSError, KeyError) as exc:
+                    result.record(path, "approved ownership could not be applied: {}".format(exc))
+
+
+            def scan_filesystems(policy, mounts, enabled):
+                ids = {"V-230326": "owner", "V-230327": "group", "V-230243": "sticky"}
+                scans = {ids[rule]: ScanResult(policy["sample_limit"]) for rule in enabled}
+                local_roots = sorted(path for path, details in mounts.items() if details["local"])
+
+                def report(path, reason):
+                    for result in scans.values():
+                        result.record(path, reason)
+
+                def inspect(path, state):
+                    if "sticky" in scans and stat.S_ISDIR(state.st_mode) and state.st_mode & 0o002 and not state.st_mode & stat.S_ISVTX:
+                        edit_mode(path, state, stat.S_IMODE(state.st_mode) | stat.S_ISVTX, policy["dry_run"], scans["sticky"])
+                    for attribute, number in (("owner", state.st_uid), ("group", state.st_gid)):
+                        if attribute not in scans or id_exists(attribute, number):
+                            continue
+                        result = scans[attribute]
+                        repairs = policy[attribute + "_repairs"]
+                        if path in repairs:
+                            ownership(path, attribute, repairs[path], state, policy["dry_run"], result)
+                        else:
+                            result.record(path, "unassigned {} ID {}".format(attribute, number))
+
+                if not local_roots:
+                    report("/", "no supported local persistent mount found")
+                for root in local_roots:
+                    try:
+                        root_state = os.stat(root, follow_symlinks=False)
+                        if stat.S_ISLNK(root_state.st_mode):
+                            report(root, "symlink mount path needs review")
+                            continue
+                        inspect(root, root_state)
+                        for path, state in walk_tree(root, set(mounts) - {root}, report):
+                            inspect(path, state)
+                    except OSError as exc:
+                        report(root, str(exc))
+                return {rule: scans[ids[rule]].render("{} local persistent mounts".format(len(local_roots))) for rule in enabled}
+
+
+            def ssh_key_modes(policy):
+                result = ScanResult(policy["sample_limit"])
+                keys = set(glob.glob("/etc/ssh/ssh_host*key"))
+                if os.path.exists("/usr/sbin/sshd"):
+                    effective = run("/usr/sbin/sshd", "-T")
+                    if effective.returncode == 0:
+                        keys.update(line.split(None, 1)[1] for line in effective.stdout.splitlines()
+                                    if line.startswith("hostkey /") and os.path.lexists(line.split(None, 1)[1]))
+                    elif not keys:
+                        result.record("/etc/ssh", "sshd -T failed and the standard key glob returned no paths")
+                if not keys:
+                    return result.render("no SSH private host-key files detected")
+                for path in sorted(keys):
+                    try:
+                        state = os.lstat(path)
+                        if not stat.S_ISREG(state.st_mode):
+                            result.record(path, "review a non-regular SSH private key path")
+                            continue
+                        mode = stat.S_IMODE(state.st_mode)
+                        if mode & ~0o600:
+                            edit_mode(path, state, mode & 0o600, policy["dry_run"], result)
+                    except OSError as exc:
+                        result.record(path, str(exc))
+                return result.render("{} SSH private host-key paths".format(len(keys)))
+
+
+            def home_modes(policy, mounts):
+                result = ScanResult(policy["sample_limit"])
+                login, _ = read_config("/etc/login.defs")
+                limits = re.findall(r"^\s*UID_MIN\s+(\d+)\b", login, re.M)
+                uid_min = int(limits[-1]) if limits else 1000
+                local, _ = read_config("/etc/passwd")
+                homes = set()
+                for line in local.splitlines():
+                    fields = line.split(":")
+                    if len(fields) != 7 or not fields[2].isdigit():
+                        raise ValueError("Review malformed /etc/passwd before scanning home modes")
+                    uid = int(fields[2])
+                    home, shell = fields[5:7]
+                    if uid < uid_min or uid == 65534 or shell.rsplit("/", 1)[-1] in ("false", "nologin", "sync", "shutdown", "halt"):
+                        continue
+                    try:
+                        path_parts(home)
+                    except ValueError as exc:
+                        result.record(home, str(exc))
+                        continue
+                    if not os.path.lexists(home):
+                        continue
+                    home_state = os.lstat(home)
+                    if (home == "/" or os.path.realpath(home) != home or not stat.S_ISDIR(home_state.st_mode)
+                            or home_state.st_uid != uid or not mount_for(home, mounts).get("local")):
+                        result.record(home, "home is a link, nonlocal, root path, or not owned by the account")
+                        continue
+                    homes.add(home)
+                for home in sorted(homes):
+                    submounts = {path for path in mounts if path != home and underneath(path, home)}
+                    for path in sorted(submounts):
+                        result.record(path, "nested home mount excluded")
+                    for path, state in walk_tree(home, submounts, result.record, hidden=False):
+                        mode = stat.S_IMODE(state.st_mode)
+                        if (stat.S_ISDIR(state.st_mode) or stat.S_ISREG(state.st_mode)) and mode & ~0o750:
+                            edit_mode(path, state, mode & 0o750, policy["dry_run"], result)
+                return result.render("{} local interactive homes, excluding dot paths".format(len(homes)))
+
+
+            def command_modes(policy, mounts):
+                result = ScanResult(policy["sample_limit"])
+                command_paths = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin")
+                roots = {os.path.realpath(path) for path in command_paths if os.path.isdir(path)}
+                seen = set()
+                for root in sorted(roots):
+                    if root not in command_paths or not mount_for(root, mounts).get("local"):
+                        result.record(root, "command root resolves outside the expected local paths")
+                        continue
+                    submounts = {path for path in mounts if path != root and underneath(path, root)}
+                    for submount in sorted(submounts):
+                        result.record(submount, "nested command mount excluded")
+                    entries = [(root, os.lstat(root))]
+                    for path, state in itertools.chain(entries, walk_tree(root, submounts, result.record)):
+                        if stat.S_ISLNK(state.st_mode):
+                            linked = os.path.realpath(path)
+                            if not mount_for(linked, mounts).get("local"):
+                                result.record(path, "command link target is nonlocal")
+                                continue
+                            try:
+                                state = os.lstat(linked)
+                            except FileNotFoundError:
+                                continue
+                            if not any(underneath(linked, candidate) for candidate in roots):
+                                if state.st_mode & 0o022 or stat.S_ISDIR(state.st_mode):
+                                    result.record(path, "review command link to {} outside managed command trees".format(linked))
+                                continue
+                            path = linked
+                        if path not in seen and (stat.S_ISREG(state.st_mode) or stat.S_ISDIR(state.st_mode)):
+                            seen.add(path)
+                            mode = stat.S_IMODE(state.st_mode)
+                            if mode & 0o022:
+                                edit_mode(path, state, mode & ~0o022, policy["dry_run"], result)
+                return result.render("{} local system-command roots".format(len(roots)))
+
+
+            def main():
+                policy = json.loads(sys.argv[1])
+                if not 0 <= policy["sample_limit"] <= 1000:
+                    raise ValueError("stig_storage_sample_limit must be between 0 and 1000")
+                for name in ("owner_repairs", "group_repairs"):
+                    if not isinstance(policy[name], dict):
+                        raise ValueError("{} must be a mapping of absolute paths to approved names".format(name))
+                    for path, value in policy[name].items():
+                        path_parts(path)
+                        if not isinstance(value, str) or not value:
+                            raise ValueError("{} requires a nonempty account or group name".format(path))
+                if not isinstance(policy["nodev_mounts"], list):
+                    raise ValueError("stig_nodev_mounts must be a list of reviewed absolute mount paths")
+                mounts = mount_inventory()
+                controls = {
+                    "V-230301": lambda: nodev(policy, mounts),
+                    "V-230503": lambda: disable_usb(policy),
+                    "V-230287": lambda: ssh_key_modes(policy),
+                    "V-244531": lambda: home_modes(policy, mounts),
+                    "V-230257": lambda: command_modes(policy, mounts),
+                }
+                results = {}
+                disk_scan_ids = {"V-230326", "V-230327", "V-230243"} & set(policy["enabled"])
+                if disk_scan_ids:
+                    results.update(scan_filesystems(policy, mounts, disk_scan_ids))
+                for rule in policy["enabled"]:
+                    if rule not in controls:
+                        continue
+                    try:
+                        results[rule] = controls[rule]()
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        results[rule] = {"detail": {"review": [str(exc)]}}
+                for result in results.values():
+                    result.setdefault("changed", False)
+                    result.setdefault("reboot_required", False)
+                    if result["detail"].get("review"):
+                        result["status"] = "Review required"
+                    elif result["changed"] and policy["dry_run"]:
+                        result["status"] = "Would change"
+                    elif result["reboot_required"]:
+                        result["status"] = "Pending reboot"
+                    else:
+                        result["status"] = "Changed and checked" if result["changed"] else "Checked"
+                print(json.dumps({"controls": results, "changed": any(row["changed"] for row in results.values()),
+                                  "reboot_required": any(row["reboot_required"] for row in results.values())}))
+
+
+            if __name__ == "__main__":
+                main()
+      when: inventory_hostname == ansible_play_hosts_all[0]
+      tags: [always]
+
+    - name: Register the staged Ansible module library
+      ansible.builtin.include_role:
+        name: "{{ _stig_staged_dir }}"
+      tags: [always]
