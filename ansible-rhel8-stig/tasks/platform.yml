@@ -1,0 +1,67 @@
+---
+- name: Configure the reviewed repository and platform settings
+  stig_rhel8_platform:
+    action: "{{ item.action }}"
+    backup: "{{ stig_backup }}"
+    version: "{{ ansible_facts.distribution_version }}"
+    architecture: "{{ ansible_facts.architecture }}"
+    repo_files: "{{ stig_repo_files }}"
+    cloud_exception: "{{ stig_logind_cloud_exception }}"
+  register: stig_platform_results
+  loop:
+    - { id: V-230264, action: repositories }
+    - { id: V-230329, action: gdm }
+    - { id: V-230233, action: shadow }
+    - { id: V-230279, action: kernel }
+    - { id: V-279929, action: tmout }
+  loop_control:
+    label: "{{ item.id }}"
+  when: stig_enabled[item.id] | bool
+
+- name: Record platform results
+  ansible.builtin.set_fact:
+    stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
+    stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
+  loop: "{{ stig_platform_results.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when: not item.skipped | default(false)
+
+- name: List platform configuration backups
+  ansible.builtin.debug:
+    var: item.backup_files
+  loop: "{{ stig_platform_results.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when: item.backup_files | default([]) | length > 0
+
+- name: Disable the GNOME Ctrl-Alt-Delete logout binding
+  when: stig_enabled['V-230530'] | bool
+  block:
+    - name: Set the persistent dconf binding and lock
+      stig_rhel8_platform:
+        action: cad
+        backup: "{{ stig_backup }}"
+        architecture: "{{ ansible_facts.architecture }}"
+      register: stig_cad_result
+      notify: Compile dconf databases
+
+    - name: Record the GNOME key binding result
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
+
+- name: Enforce the logind idle session timeout
+  when: stig_enabled['V-257258'] | bool
+  block:
+    - name: Set the persistent logind idle session timeout
+      stig_rhel8_platform:
+        action: logind
+        backup: "{{ stig_backup }}"
+        version: "{{ ansible_facts.distribution_version }}"
+        cloud_exception: "{{ stig_logind_cloud_exception }}"
+      register: stig_logind_result
+      notify: Restart systemd-logind
+
+    - name: Record the logind result
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"

@@ -1,0 +1,54 @@
+---
+- name: Read the current kernel boot ID
+  ansible.builtin.slurp:
+    src: /proc/sys/kernel/random/boot_id
+  register: stig_current_boot
+
+- name: Check for a previously staged reboot
+  ansible.builtin.stat:
+    path: /var/lib/rhel8-stig/reboot-pending
+    follow: false
+  register: stig_reboot_marker
+
+- name: Read a previously staged reboot
+  ansible.builtin.slurp:
+    src: /var/lib/rhel8-stig/reboot-pending
+  register: stig_previous_boot
+  when: stig_reboot_marker.stat.isreg | default(false)
+
+- name: Carry forward pending activation on the same boot
+  ansible.builtin.set_fact:
+    stig_reboot_required: >-
+      {{ stig_reboot_required | bool or
+         (stig_previous_boot.content | default('') | b64decode | trim ==
+          stig_current_boot.content | b64decode | trim) }}
+
+- name: Persist a staged reboot on the target
+  when:
+    - stig_reboot_required | bool
+    - not ansible_check_mode
+  block:
+    - name: Create the playbook state directory
+      ansible.builtin.file:
+        path: /var/lib/rhel8-stig
+        owner: root
+        group: root
+        mode: '0700'
+        state: directory
+
+    - name: Record the boot ID at which activation was staged
+      ansible.builtin.copy:
+        dest: /var/lib/rhel8-stig/reboot-pending
+        content: "{{ stig_current_boot.content | b64decode | trim }}\n"
+        owner: root
+        group: root
+        mode: '0600'
+
+- name: Clear a completed or stale reboot
+  ansible.builtin.file:
+    path: /var/lib/rhel8-stig/reboot-pending
+    state: absent
+  when:
+    - not stig_reboot_required | bool
+    - stig_reboot_marker.stat.isreg | default(false)
+    - not ansible_check_mode

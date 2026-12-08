@@ -1,0 +1,12 @@
+---
+rhel8:
+  hosts:
+    # Add the IPs from your inventory here. For example:
+    # "192.0.2.10":
+    # "2001:db8::10":
+    {}
+  vars:
+    ansible_connection: ssh
+    # Set the managed interpreter if auto-discovery picks RHEL 8 platform-python
+    # and your installed ansible-core requires a newer Python.
+    # ansible_python_interpreter: /usr/bin/python3.12

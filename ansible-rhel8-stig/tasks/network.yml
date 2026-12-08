@@ -1,0 +1,28 @@
+---
+- name: Assess and remediate selected network findings
+  stig_rhel8_network:
+    enabled: "{{ stig_enabled }}"
+    backup: "{{ stig_backup | default(true) | bool }}"
+    ssh_probe_target: "{{ ansible_host | default(inventory_hostname) }}"
+    ntp_servers: "{{ stig_ntp_servers | default([]) }}"
+    ipv4_router: "{{ stig_ipv4_router | default(false) | bool }}"
+    firewalld_start_reviewed: "{{ stig_firewalld_start_reviewed | default(false) | bool }}"
+  register: stig_network_result
+  when: >-
+    stig_enabled['V-230251'] | bool or stig_enabled['V-230252'] | bool or
+    stig_enabled['V-272482'] | bool or stig_enabled['V-272483'] | bool or
+    stig_enabled['V-288829'] | bool or stig_enabled['V-244528'] | bool or
+    stig_enabled['V-230484'] | bool or stig_enabled['V-230504'] | bool or
+    stig_enabled['V-244544'] | bool or stig_enabled['V-250317'] | bool
+
+- name: Record network findings and crypto activation state
+  ansible.builtin.set_fact:
+    stig_status: "{{ stig_status | combine(stig_network_result.status) }}"
+    stig_reboot_required: >-
+      {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
+  when: stig_network_result.status is defined
+
+- name: Report network configuration backups
+  ansible.builtin.debug:
+    var: stig_network_result.backups
+  when: (stig_network_result.backups | default([]) | length) > 0

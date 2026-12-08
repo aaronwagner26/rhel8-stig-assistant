@@ -1,0 +1,84 @@
+---
+- name: Inspect the SSSD CA directory
+  ansible.builtin.stat:
+    path: /etc/sssd/pki
+    follow: false
+  register: stig_sssd_pki
+  when: stig_enabled['V-230229'] | bool
+
+- name: Determine whether the SSSD trust bundle is locally managed
+  ansible.builtin.stat:
+    path: /etc/sssd/pki/sssd_auth_ca_db.pem
+    follow: false
+  register: stig_sssd_ca_dest
+  when:
+    - stig_enabled['V-230229'] | bool
+    - stig_sssd_pki.stat.isdir | default(false)
+
+- name: Validate and install the approved SSSD trust bundle
+  when:
+    - stig_enabled['V-230229'] | bool
+    - stig_sssd_ca_source | default('') | length > 0
+    - stig_sssd_pki.stat.isdir | default(false)
+    - not (stig_sssd_ca_dest.stat.islnk | default(false))
+  block:
+    - name: Install a supplied PEM trust bundle
+      ansible.builtin.copy:
+        src: "{{ stig_sssd_ca_source }}"
+        dest: /etc/sssd/pki/sssd_auth_ca_db.pem
+        owner: root
+        group: root
+        mode: '0644'
+        follow: false
+        backup: "{{ stig_backup | bool }}"
+        validate: /usr/bin/openssl crl2pkcs7 -nocrl -certfile %s -out /dev/null
+      register: stig_sssd_ca_install
+
+    - name: Record the trust bundle result
+      ansible.builtin.set_fact:
+        stig_status: >-
+          {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
+             if ansible_check_mode and stig_sssd_ca_install.changed else
+             'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
+  rescue:
+    - name: Report a failed trust bundle change
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-230229': 'Review: approved PEM was not deployed; inspect the failed copy/validation'}) }}"
+
+- name: Record missing PKI provisioning inputs
+  ansible.builtin.set_fact:
+    stig_status: >-
+      {{ stig_status | combine({'V-230229': 'Review: supply an approved PEM and use a local SSSD PKI directory and destination. For a managed symlink, update its upstream trust source. Document alternate MFA if approved.'}) }}
+  when:
+    - stig_enabled['V-230229'] | bool
+    - >-
+      (stig_sssd_ca_source | default('') | length == 0) or not (stig_sssd_pki.stat.isdir | default(false))
+      or (stig_sssd_ca_dest.stat.islnk | default(false))
+
+- name: Verify and remediate selected local authentication settings
+  vars:
+    stig_auth_options:
+      enabled: "{{ stig_enabled }}"
+      keep_backups: "{{ stig_backup | bool }}"
+      check: "{{ ansible_check_mode | bool }}"
+      version: "{{ ansible_facts.distribution_version }}"
+      smartcard_ready: "{{ stig_sssd_smartcard_ready | default(false) | bool }}"
+      sudo_access_verified: "{{ stig_sudo_password_access_verified | default(false) | bool }}"
+      sudo_paths: "{{ stig_sudo_rewrite_paths | default([]) }}"
+  ansible.builtin.script:
+    cmd: "{{ (playbook_dir ~ '/files/auth_config.py') | quote }} {{ stig_auth_options | to_json | quote }}"
+    executable: /usr/libexec/platform-python
+  check_mode: false
+  register: stig_auth_result
+  changed_when: (stig_auth_result.stdout | trim | from_json).changed
+  when: >-
+    (stig_enabled['V-244541'] | bool) or (stig_enabled['V-268322'] | bool) or
+    (stig_enabled['V-244533'] | bool) or (stig_enabled['V-244534'] | bool) or
+    (stig_enabled['V-251713'] | bool) or (stig_enabled['V-230376'] | bool) or
+    (stig_enabled['V-230274'] | bool) or (stig_enabled['V-230372'] | bool) or
+    (stig_enabled['V-230271'] | bool) or (stig_enabled['V-272484'] | bool)
+
+- name: Record authentication verification results
+  ansible.builtin.set_fact:
+    stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
+  when: stig_auth_result.stdout is defined

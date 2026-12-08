@@ -1,0 +1,114 @@
+---
+- name: Remediate selected RHEL 8 STIG findings
+  hosts: rhel8
+  become: true
+  gather_facts: true
+  serial: 1
+  any_errors_fatal: true
+
+  vars_files:
+    - switches.yml
+
+  pre_tasks:
+    - name: Require RHEL 8 and systemd
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'RedHat'
+          - ansible_facts.distribution_major_version == '8'
+          - ansible_facts.service_mgr == 'systemd'
+          - stig_enabled | dict2items | map(attribute='value') | reject('boolean') | list | length == 0
+        fail_msg: Use a systemd-based RHEL 8 host and unquoted true or false for every finding.
+        quiet: true
+      tags: [always]
+
+    - name: Initialize per-host findings and restart state
+      ansible.builtin.set_fact:
+        stig_status: {}
+        stig_reboot_required: false
+      tags: [always]
+
+  tasks:
+    - name: Validate repositories and configure selected OS controls
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [platform]
+
+    - name: Configure auditing before application allowlisting
+      ansible.builtin.import_tasks: tasks/audit.yml
+      tags: [audit]
+
+    - name: Apply selected storage and file controls
+      ansible.builtin.import_tasks: tasks/storage.yml
+      tags: [storage]
+
+    - name: Apply selected SSH, network, crypto, and time controls
+      ansible.builtin.import_tasks: tasks/network.yml
+      tags: [network]
+
+    - name: Apply selected application allowlisting controls
+      ansible.builtin.import_tasks: tasks/fapolicyd.yml
+      tags: [fapolicyd]
+
+    - name: Apply selected identity controls
+      ansible.builtin.import_tasks: tasks/auth.yml
+      tags: [auth]
+
+  handlers:
+    - name: Restart systemd-logind
+      ansible.builtin.systemd_service:
+        name: systemd-logind.service
+        state: restarted
+      when: not ansible_check_mode
+
+    - name: Compile dconf databases
+      ansible.builtin.command:
+        argv: [/usr/bin/dconf, update]
+      when: not ansible_check_mode
+
+  post_tasks:
+    - name: Activate queued configuration changes
+      ansible.builtin.meta: flush_handlers
+      tags: [always]
+
+    - name: Track a staged reboot until the target boot ID changes
+      ansible.builtin.import_tasks: tasks/reboot.yml
+      tags: [always]
+
+    - name: Show every visible finding and its status for this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
+          'Enabled but not processed (check tags or prerequisites)' if item.value
+          else 'Skipped by switch') }}
+      loop: "{{ stig_enabled | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      tags: [always]
+
+    - name: Show pending reboot
+      ansible.builtin.debug:
+        msg: >-
+          A reboot is pending for changes or staged configuration. Automatic reboot is
+          {{ 'enabled for this run' if stig_allow_reboot | bool else 'disabled' }}.
+      when: stig_reboot_required | bool
+      tags: [always]
+
+    - name: Reboot the target and wait for it to return
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ stig_reboot_timeout }}"
+        test_command: /usr/bin/true
+        msg: Reboot initiated by the RHEL 8 STIG remediation playbook
+      when:
+        - stig_allow_reboot | bool
+        - stig_reboot_required | bool
+        - not ansible_check_mode
+      tags: [always]
+
+    - name: Remove the staging marker after a successful reboot
+      ansible.builtin.file:
+        path: /var/lib/rhel8-stig/reboot-pending
+        state: absent
+      when:
+        - stig_allow_reboot | bool
+        - stig_reboot_required | bool
+        - not ansible_check_mode
+      tags: [always]

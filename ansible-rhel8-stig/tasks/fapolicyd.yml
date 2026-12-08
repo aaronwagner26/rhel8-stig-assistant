@@ -1,0 +1,16 @@
+---
+- name: Apply reviewed fapolicyd service and enforcement controls
+  when: (stig_enabled['V-244545'] | bool) or (stig_enabled['V-244546'] | bool)
+  block:
+    - name: Verify the allowlist and apply the selected fapolicyd controls
+      stig_rhel8_platform:
+        action: fapolicyd
+        backup: "{{ stig_backup }}"
+        enable_fapolicyd: "{{ stig_enabled['V-244545'] }}"
+        enforce_fapolicyd: "{{ stig_enabled['V-244546'] }}"
+        fapolicyd_reviewed: "{{ stig_fapolicyd_enforcement_reviewed }}"
+      register: stig_fapolicyd_result
+
+    - name: Record fapolicyd results
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"

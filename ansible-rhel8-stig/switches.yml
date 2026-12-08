@@ -1,0 +1,86 @@
+---
+# Change these switches to true or false for each run. See FINDINGS.md for prerequisites.
+stig_enabled:
+  V-230224: false  # Encryption review only
+  V-244541: false  # PAM password-auth null passwords
+  V-268322: false  # PAM system-auth null passwords
+  V-230251: false  # SSH server MACs
+  V-230252: false  # SSH server ciphers
+  V-230264: false  # Repository signature verification
+  V-272482: false  # SSH client MACs
+  V-272483: false  # SSH client ciphers
+  V-288829: false  # OpenSSL cryptographic policy
+  V-230329: false  # GDM automatic or timed login
+  V-230530: true   # GNOME Ctrl-Alt-Delete binding
+  V-230233: true   # Shadow password hashing rounds
+  V-230279: false  # Kernel init_on_free
+  V-230301: false  # nodev on reviewed mounts
+  V-230479: false  # Offload audit records
+  V-230503: false  # USB mass storage
+  V-244546: false  # fapolicyd enforcement
+  V-257258: false  # systemd-logind timeout
+  V-272484: false  # SELinux sudo role and type review
+  V-274877: false  # Privileged cron audit watches
+  V-279929: false  # Interactive shell timeout
+  V-230287: true   # SSH private host key modes
+  V-230376: false  # SSSD cached credentials
+  V-244528: false  # SSH GSSAPI
+  V-244533: false  # PAM system-auth faillock
+  V-244534: false  # PAM password-auth faillock
+  V-230271: false  # sudo password authentication
+  V-230229: false  # PKI chain validation
+  V-230274: false  # Certificate revocation checks
+  V-230372: false  # Smart card authentication
+  V-230471: true   # Audit configuration file modes
+  V-230484: false  # Approved time sources
+  V-230504: false  # Firewall deny-by-default review
+  V-251713: false  # PAM password complexity
+  V-288831: false  # useradd auditing
+  V-230327: false  # Group ownership reconciliation
+  V-244544: true   # Verify firewalld and apply reviewed activation
+  V-230326: false  # User ownership reconciliation
+  V-250317: false  # IPv4 forwarding
+  V-230243: false  # Sticky bit on public directories
+  V-244531: false  # Interactive home file modes
+  V-230257: false  # System command modes
+  V-244545: false  # Enable fapolicyd
+
+stig_backup: true
+stig_allow_reboot: false
+stig_reboot_timeout: 900
+
+# Use actual repository file paths. Generated repositories stay under their source owner.
+stig_repo_files: []
+# Satellite/RHSM is one possible source owner for redhat.repo.
+
+# Used by V-230479. Choose the local audit file, an approved collector IP or DNS
+# name, and a TCP port. The collector must receive and retain a verification event.
+# This transport is plaintext. Use only on an approved protected network.
+stig_audit_collector: ""
+stig_audit_collector_port: 514
+stig_audit_plain_tcp_approved: false
+stig_audit_log_path: /var/log/audit/audit.log
+
+# Set only for a documented cloud exception with ClientAliveInterval configured.
+stig_logind_cloud_exception: false
+
+# Stage vendor rules and test the workload and Ansible in permissive mode first.
+stig_fapolicyd_enforcement_reviewed: false
+
+# Storage
+stig_nodev_mounts: []
+stig_owner_repairs: {}
+stig_group_repairs: {}
+stig_storage_sample_limit: 15
+stig_usb_rebuild_initramfs: false
+
+# Network
+stig_ntp_servers: []
+stig_ipv4_router: false
+stig_firewalld_start_reviewed: false
+
+# Authentication
+stig_sssd_smartcard_ready: false
+stig_sssd_ca_source: ""
+stig_sudo_password_access_verified: false
+stig_sudo_rewrite_paths: []

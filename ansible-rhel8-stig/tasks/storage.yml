@@ -1,0 +1,61 @@
+---
+- name: Report disk encryption evidence required for V-230224
+  ansible.builtin.set_fact:
+    stig_status: >-
+      {{ stig_status | combine({'V-230224': 'Manual remediation. Review LUKS coverage and approved hypervisor, array, or data-level encryption evidence. Plan any conversion with verified backups, console access, and a recovery procedure.'}) }}
+  when: stig_enabled['V-230224'] | bool
+
+- name: Run selected storage and filesystem controls
+  when: stig_selected_storage_rules | length > 0
+  vars:
+    stig_storage_rules:
+      - V-230301
+      - V-230503
+      - V-230287
+      - V-230326
+      - V-230327
+      - V-230243
+      - V-244531
+      - V-230257
+    stig_selected_storage_rules: >-
+      {{ stig_enabled | dict2items | selectattr('key', 'in', stig_storage_rules)
+         | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+  block:
+    - name: Inspect or remediate selected storage controls on the target
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/files/storage_remediate.py') | quote }}
+          {{ {'enabled': stig_selected_storage_rules,
+              'dry_run': ansible_check_mode | bool,
+              'backup': stig_backup | bool,
+              'nodev_mounts': stig_nodev_mounts | default([]),
+              'owner_repairs': stig_owner_repairs | default({}),
+              'group_repairs': stig_group_repairs | default({}),
+              'sample_limit': stig_storage_sample_limit | default(15) | int,
+              'usb_rebuild': stig_usb_rebuild_initramfs | default(false) | bool}
+             | to_json | quote }}
+        executable: "{{ ansible_facts.python.executable }}"
+      check_mode: false
+      register: stig_storage_execution
+      changed_when: >-
+        stig_storage_execution.rc | default(1) == 0
+        and (stig_storage_execution.stdout | from_json).changed
+
+    - name: Decode storage results
+      ansible.builtin.set_fact:
+        stig_storage_result: "{{ stig_storage_execution.stdout | from_json }}"
+
+    - name: Record per-control storage results and bounded samples
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({storage_control.key: storage_control.value.status ~ '. ' ~ (storage_control.value.detail | to_json) ~ ((' Backup: ' ~ storage_control.value.backup) if (storage_control.value.backup | default('')) else '')}) }}"
+      loop: "{{ stig_storage_result.controls | dict2items }}"
+      loop_control:
+        loop_var: storage_control
+        label: "{{ storage_control.key }}"
+
+    - name: Record storage changes pending boot activation
+      ansible.builtin.set_fact:
+        stig_reboot_required: true
+      when:
+        - stig_storage_result.reboot_required | bool
+        - not ansible_check_mode

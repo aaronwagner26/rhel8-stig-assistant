@@ -1,0 +1,45 @@
+---
+- name: Maintain persistent audit watches and useradd rules
+  when: (stig_enabled['V-274877'] | bool) or (stig_enabled['V-288831'] | bool)
+  block:
+    - name: Stage audit rules and load them if the live policy permits it
+      stig_rhel8_platform:
+        action: audit
+        backup: "{{ stig_backup }}"
+        audit_cron: "{{ stig_enabled['V-274877'] }}"
+        audit_useradd: "{{ stig_enabled['V-288831'] }}"
+      register: stig_audit_rules
+
+    - name: Record audit rule results
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
+        stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
+
+- name: Restrict access to audit configuration
+  when: stig_enabled['V-230471'] | bool
+  block:
+    - name: Remove audit file permission bits outside 0600
+      stig_rhel8_platform:
+        action: audit_modes
+      register: stig_audit_files
+
+    - name: Record audit configuration permission results
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
+
+- name: Forward audit records to a reviewed collector
+  when: stig_enabled['V-230479'] | bool
+  block:
+    - name: Configure, validate and activate the audit forwarding input
+      stig_rhel8_platform:
+        action: audit_forwarding
+        backup: "{{ stig_backup }}"
+        collector: "{{ stig_audit_collector }}"
+        collector_port: "{{ stig_audit_collector_port }}"
+        audit_log_path: "{{ stig_audit_log_path }}"
+        plain_tcp_approved: "{{ stig_audit_plain_tcp_approved }}"
+      register: stig_audit_forwarding
+
+    - name: Record the audit forwarding result
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"
