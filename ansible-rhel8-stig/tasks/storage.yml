@@ -3,22 +3,27 @@
   ansible.builtin.set_fact:
     stig_status: >-
       {{ stig_status | combine({'V-230224': 'Manual remediation. Review LUKS coverage and approved hypervisor, array, or data-level encryption evidence. Plan any conversion with verified backups, console access, and a recovery procedure.'}) }}
-  when: stig_enabled['V-230224'] | bool
+  when: stig_run_enabled['V-230224'] | bool
 
 - name: Run selected storage and filesystem controls
   when: stig_selected_storage_rules | length > 0
   vars:
     stig_storage_rules:
       - V-230301
+      - V-230302
       - V-230503
       - V-230287
       - V-230326
       - V-230327
       - V-230243
+      - V-230318
+      - V-230319
+      - V-230322
       - V-244531
+      - V-244532
       - V-230257
     stig_selected_storage_rules: >-
-      {{ stig_enabled | dict2items | selectattr('key', 'in', stig_storage_rules)
+      {{ stig_run_enabled | dict2items | selectattr('key', 'in', stig_storage_rules)
          | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
   block:
     - name: Inspect or remediate selected storage controls on the target
@@ -29,8 +34,13 @@
               'dry_run': ansible_check_mode | bool,
               'backup': stig_backup | bool,
               'nodev_mounts': stig_nodev_mounts | default([]),
+              'noexec_home_mounts': stig_noexec_home_mounts | default([]),
               'owner_repairs': stig_owner_repairs | default({}),
               'group_repairs': stig_group_repairs | default({}),
+              'public_owner_repairs': stig_public_directory_owner_repairs | default({}),
+              'public_group_repairs': stig_public_directory_group_repairs | default({}),
+              'home_root_group_repairs': stig_home_root_group_repairs | default({}),
+              'home_content_group_repairs': stig_home_content_group_repairs | default({}),
               'sample_limit': stig_storage_sample_limit | default(15) | int,
               'usb_rebuild': stig_usb_rebuild_initramfs | default(false) | bool}
              | to_json | quote }}

@@ -1,13 +1,13 @@
 ---
 - name: Maintain persistent audit watches and useradd rules
-  when: (stig_enabled['V-274877'] | bool) or (stig_enabled['V-288831'] | bool)
+  when: (stig_run_enabled['V-274877'] | bool) or (stig_run_enabled['V-288831'] | bool)
   block:
     - name: Stage audit rules and load them if the live policy permits it
       stig_rhel8_platform:
         action: audit
         backup: "{{ stig_backup }}"
-        audit_cron: "{{ stig_enabled['V-274877'] }}"
-        audit_useradd: "{{ stig_enabled['V-288831'] }}"
+        audit_cron: "{{ stig_run_enabled['V-274877'] }}"
+        audit_useradd: "{{ stig_run_enabled['V-288831'] }}"
       register: stig_audit_rules
 
     - name: Record audit rule results
@@ -16,7 +16,7 @@
         stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
 
 - name: Restrict access to audit configuration
-  when: stig_enabled['V-230471'] | bool
+  when: stig_run_enabled['V-230471'] | bool
   block:
     - name: Remove audit file permission bits outside 0600
       stig_rhel8_platform:
@@ -28,7 +28,7 @@
         stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
 
 - name: Forward audit records to a reviewed collector
-  when: stig_enabled['V-230479'] | bool
+  when: stig_run_enabled['V-230479'] | bool
   block:
     - name: Configure, validate and activate the audit forwarding input
       stig_rhel8_platform:

@@ -16,7 +16,7 @@
     - { id: V-279929, action: tmout }
   loop_control:
     label: "{{ item.id }}"
-  when: stig_enabled[item.id] | bool
+  when: stig_run_enabled[item.id] | bool
 
 - name: Record platform results
   ansible.builtin.set_fact:
@@ -36,7 +36,7 @@
   when: item.backup_files | default([]) | length > 0
 
 - name: Disable the GNOME Ctrl-Alt-Delete logout binding
-  when: stig_enabled['V-230530'] | bool
+  when: stig_run_enabled['V-230530'] | bool
   block:
     - name: Set the persistent dconf binding and lock
       stig_rhel8_platform:
@@ -51,7 +51,7 @@
         stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
 
 - name: Enforce the logind idle session timeout
-  when: stig_enabled['V-257258'] | bool
+  when: stig_run_enabled['V-257258'] | bool
   block:
     - name: Set the persistent logind idle session timeout
       stig_rhel8_platform:

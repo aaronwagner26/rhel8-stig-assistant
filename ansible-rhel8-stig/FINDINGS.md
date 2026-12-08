@@ -1,6 +1,6 @@
 # Selected RHEL 8 STIG findings
 
-This playbook covers 43 selected findings, with 11 CAT I and 32 CAT II. The table uses short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
+62 selected findings, with 11 CAT I, 45 CAT II, and six CAT III. The tables use short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
 
 ## CAT I
 
@@ -56,3 +56,29 @@ Selecting any of the four SSH algorithm switches can change the host's **system-
 | V-244531 | Restrict interactive home directory contents to 0750 or less | Off | Removes excessive bits from eligible local interactive home contents. Skips dot paths as specified by the benchmark and reports separate mounts or ownership concerns. |
 | V-230257 | Prevent group or world writes to system commands | Off | Removes group and world write access in the benchmark's command directories while preserving required special bits. Review cross-tree links and package or provisioning source modes. |
 | V-244545 | Enable fapolicyd | Off | Verifies or enables the installed service. An inactive daemon must first have a reviewed permissive configuration. Exercise remote Ansible and workloads before opting into enforcement. |
+| V-230302 | Prevent execution on filesystems containing user homes | Off | Sets persistent `noexec` only on reviewed local mounts in `stig_noexec_home_mounts`. Verify workloads, mount activation, and any homes on the root filesystem. |
+| V-230316 | Configure redundant DNS resolvers | Off | Uses the reviewed IPs in `stig_dns_servers` and the specified active NetworkManager connection, or a reviewed static resolver file. Validate runtime DNS after activating the profile. |
+| V-230318 | Use approved owners for world-writable directories | Off | Reports directory owners and applies only explicit approved path-to-owner entries in `stig_public_directory_owner_repairs`. |
+| V-230319 | Use approved groups for world-writable directories | Off | Reports directory groups and applies only explicit approved path-to-group entries in `stig_public_directory_group_repairs`. |
+| V-230322 | Group-own each local interactive home by the owner's primary group | Off | Reconciles only paths listed in `stig_home_root_group_repairs` and validates against the account's primary group. |
+| V-230351 | Lock the session when the smart card is removed | Off | Configures supported GNOME smart-card lock behavior. Test physical removal, supported connection types, and alternate session paths. |
+| V-230492 | Prevent packages from being installed from EPEL | Off | Disables explicit, reviewed source-owned EPEL repositories. Review packages already installed and generated repository definitions. |
+| V-230560 | Keep iprutils only where mission essential | Off | Reports the package and applies removal only with site approval. Record a mission exception where required. |
+| V-230561 | Keep tuned only where mission essential | Off | Reports the package and applies removal only with site approval. Verify active performance profiles and record any mission exception. |
+| V-244519 | Show the required graphical login banner | Off | Configures the approved GDM text. Provide the approved text in `stig_gnome_login_banner` or verify the existing banner. |
+| V-244532 | Group-own local interactive home contents by groups the owner belongs to | Off | Reports mismatches and applies explicit `stig_home_content_group_repairs` only to a group the home owner belongs to. |
+| V-244536 | Hide the user list at graphical login | Off | Configures the persistent GDM user-list setting. Verify on the graphical login screen. |
+| V-251718 | Use a text default target unless graphical boot is approved | Off | Stages the default boot target with `stig_boot_text_approved`. Use `stig_graphical_target_exception` for an approved graphical boot requirement. |
+
+## CAT III
+
+These controls stage persistent module-load restrictions. Check loaded modules and application dependencies before staging. Verify the default boot and any custom or rescue initramfs. A loaded module may require an approved reboot.
+
+| STIG ID | Finding | Default | What the playbook does or what you need |
+| --- | --- | --- | --- |
+| V-230494 | Disable ATM | Off | Blocks the `atm` module. Review ATM dependencies if detected. |
+| V-230495 | Disable CAN | Off | Blocks the `can` module. Review controller-area-network device dependencies if detected. |
+| V-230496 | Disable SCTP | Off | Blocks the `sctp` module. Review SCTP services and sockets before applying. |
+| V-230497 | Disable TIPC | Off | Blocks the `tipc` module. Review cluster or IPC dependencies before applying. |
+| V-230498 | Disable cramfs mounts | Off | Blocks the `cramfs` module. Resolve any active mounts before applying. |
+| V-230499 | Disable IEEE 1394 FireWire | Off | Blocks the designated FireWire module. Review storage and device dependencies before applying. |

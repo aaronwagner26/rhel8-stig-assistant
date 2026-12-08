@@ -4,7 +4,7 @@
     path: /etc/sssd/pki
     follow: false
   register: stig_sssd_pki
-  when: stig_enabled['V-230229'] | bool
+  when: stig_run_enabled['V-230229'] | bool
 
 - name: Determine whether the SSSD trust bundle is locally managed
   ansible.builtin.stat:
@@ -12,12 +12,12 @@
     follow: false
   register: stig_sssd_ca_dest
   when:
-    - stig_enabled['V-230229'] | bool
+    - stig_run_enabled['V-230229'] | bool
     - stig_sssd_pki.stat.isdir | default(false)
 
 - name: Validate and install the approved SSSD trust bundle
   when:
-    - stig_enabled['V-230229'] | bool
+    - stig_run_enabled['V-230229'] | bool
     - stig_sssd_ca_source | default('') | length > 0
     - stig_sssd_pki.stat.isdir | default(false)
     - not (stig_sssd_ca_dest.stat.islnk | default(false))
@@ -50,7 +50,7 @@
     stig_status: >-
       {{ stig_status | combine({'V-230229': 'Review: supply an approved PEM and use a local SSSD PKI directory and destination. For a managed symlink, update its upstream trust source. Document alternate MFA if approved.'}) }}
   when:
-    - stig_enabled['V-230229'] | bool
+    - stig_run_enabled['V-230229'] | bool
     - >-
       (stig_sssd_ca_source | default('') | length == 0) or not (stig_sssd_pki.stat.isdir | default(false))
       or (stig_sssd_ca_dest.stat.islnk | default(false))
@@ -58,7 +58,7 @@
 - name: Verify and remediate selected local authentication settings
   vars:
     stig_auth_options:
-      enabled: "{{ stig_enabled }}"
+      enabled: "{{ stig_run_enabled }}"
       keep_backups: "{{ stig_backup | bool }}"
       check: "{{ ansible_check_mode | bool }}"
       version: "{{ ansible_facts.distribution_version }}"
@@ -72,11 +72,11 @@
   register: stig_auth_result
   changed_when: (stig_auth_result.stdout | trim | from_json).changed
   when: >-
-    (stig_enabled['V-244541'] | bool) or (stig_enabled['V-268322'] | bool) or
-    (stig_enabled['V-244533'] | bool) or (stig_enabled['V-244534'] | bool) or
-    (stig_enabled['V-251713'] | bool) or (stig_enabled['V-230376'] | bool) or
-    (stig_enabled['V-230274'] | bool) or (stig_enabled['V-230372'] | bool) or
-    (stig_enabled['V-230271'] | bool) or (stig_enabled['V-272484'] | bool)
+    (stig_run_enabled['V-244541'] | bool) or (stig_run_enabled['V-268322'] | bool) or
+    (stig_run_enabled['V-244533'] | bool) or (stig_run_enabled['V-244534'] | bool) or
+    (stig_run_enabled['V-251713'] | bool) or (stig_run_enabled['V-230376'] | bool) or
+    (stig_run_enabled['V-230274'] | bool) or (stig_run_enabled['V-230372'] | bool) or
+    (stig_run_enabled['V-230271'] | bool) or (stig_run_enabled['V-272484'] | bool)
 
 - name: Record authentication verification results
   ansible.builtin.set_fact:

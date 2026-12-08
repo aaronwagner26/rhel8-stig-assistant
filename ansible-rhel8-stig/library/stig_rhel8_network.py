@@ -1,11 +1,15 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
 """RHEL 8 network settings that require validation across multiple files."""
+from collections import Counter
+import configparser
 import glob
+import ipaddress
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -29,6 +33,14 @@ SSH_ALGORITHMS = {
     },
 }
 SYSCTL_KEYS = {"net.ipv4.conf.all.forwarding", "net.ipv4.ip_forward"}
+BLOCKED_MODULES = {
+    "V-230494": "atm",
+    "V-230495": "can",
+    "V-230496": "sctp",
+    "V-230497": "tipc",
+    "V-230498": "cramfs",
+    "V-230499": "firewire-core",
+}
 
 
 class ReviewRequired(Exception):
@@ -53,6 +65,38 @@ def annotated(line):
     return "# STIG previous: " + line.lstrip()
 
 
+def resolver_addresses(content):
+    addresses = []
+    for address in re.findall(r"(?mi)^\s*nameserver\s+(\S+)", content):
+        try:
+            value = str(ipaddress.ip_address(address))
+        except ValueError:
+            continue
+        if value not in addresses:
+            addresses.append(value)
+    return addresses
+
+
+def resolver_config(content, approved):
+    lines = content.splitlines()
+    new = []
+    remaining = list(approved)
+    for line in lines:
+        if not re.match(r"^\s*nameserver\b", line, re.I):
+            new.append(line)
+            continue
+        if not remaining:
+            new.append(annotated(line))
+            continue
+        expected = remaining.pop(0)
+        if resolver_addresses(line) == [expected]:
+            new.append(line)
+        else:
+            new.extend([annotated(line), "nameserver " + expected])
+    new.extend("nameserver " + address for address in remaining)
+    return config_text(new)
+
+
 class Network:
     def __init__(self, module):
         self.module = module
@@ -60,6 +104,7 @@ class Network:
         self.backups = []
         self.changed = False
         self.reboot = False
+        self.initramfs_contents = None
 
     def command(self, args, check=True, environment=None):
         env = dict(os.environ, LC_ALL="C")
@@ -140,12 +185,16 @@ class Network:
             ("V-288829", self.openssl),
             ("V-244528", self.gssapi),
             ("V-230484", self.chrony),
+            ("V-230316", self.dns),
             ("V-244544", self.firewall_active),
             ("V-230504", self.firewall_zones),
             ("V-250317", self.forwarding),
         ):
             if boolean(enabled.get(rule, False), strict=False):
                 self.record([rule], operation)
+        for rule, module in BLOCKED_MODULES.items():
+            if boolean(enabled.get(rule, False), strict=False):
+                self.record([rule], lambda: self.disable_module(module))
 
     def record(self, rules, operation):
         try:
@@ -654,6 +703,293 @@ class Network:
         return "IPv4 forwarding disabled in persistent configuration and running kernel."
 
 
+    def dns(self):
+        if self.module.params["dns_cloud_ha_exception"]:
+            return "Cloud high-availability DNS exception selected. Confirm provider and ISSO documentation."
+        opts = self.module.params
+        config = "/etc/resolv.conf"
+        if not os.path.isfile(config):
+            raise ReviewRequired("/etc/resolv.conf is missing or its symlink is broken. Identify the resolver owner.")
+        contents = read(config)
+        current = resolver_addresses(contents)
+        nss = re.findall(r"(?mi)^\s*hosts\s*:\s*([^#\r\n]+)", read("/etc/nsswitch.conf"))
+        if len(nss) != 1:
+            raise ReviewRequired("Identify the effective NSS hosts database before changing DNS.")
+        methods = re.sub(r"\[[^\]]*\]", "", nss[0]).split()
+        wants_dns = "dns" in methods
+        if "resolve" in methods:
+            raise ReviewRequired("Review systemd-resolved upstream configuration and redundancy at its managed source.")
+        approved = [str(ipaddress.ip_address(value)) for value in opts["dns_servers"]]
+        if approved and (len(set(approved)) != len(approved) or not 2 <= len(approved) <= 3):
+            raise ReviewRequired("Provide two or three distinct authoritative DNS IPs in stig_dns_servers.")
+        uuid = opts["dns_nm_connection_uuid"]
+        manual = opts["dns_static_resolv_conf"]
+        if uuid and manual:
+            raise ReviewRequired("Choose NetworkManager profile management or manual resolv.conf for this host.")
+        if not wants_dns and not contents:
+            return "NSS uses local host resolution and resolv.conf is empty."
+        if wants_dns and not approved:
+            if len(current) >= 2:
+                return "Resolver has at least two distinct active server IPs. Verify their site approval and source persistence."
+            raise ReviewRequired("Fewer than two DNS servers. Supply approved IPs and identify the persistent resolver owner.")
+        if uuid and wants_dns:
+            return self.dns_nm(uuid, approved, current)
+        if not manual:
+            if not wants_dns:
+                raise ReviewRequired("NSS omits DNS but resolv.conf is nonempty. Empty it through the authoritative configuration source.")
+            if approved == current:
+                return "Approved server IPs are active. Verify their persistence with the resolver configuration owner."
+            raise ReviewRequired("Select an approved NetworkManager profile UUID or confirm manual ownership of resolv.conf.")
+        if os.path.islink(config) or os.path.ismount(config):
+            raise ReviewRequired("resolv.conf is a symlink or separate mount. Change its upstream source.")
+        if re.search(r"(?mi)^\s*#.*(?:generated by|managed by|do not edit)", contents):
+            raise ReviewRequired("resolv.conf identifies a generator. Change the generator configuration.")
+        if self.unit_state("NetworkManager.service") == "active":
+            effective = self.command(["/usr/sbin/NetworkManager", "--print-config"]).stdout
+            parsed = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                parsed.read_string(effective)
+            except configparser.Error:
+                raise ReviewRequired("Could not verify the effective NetworkManager DNS management settings.")
+            if (parsed.get("main", "dns", fallback="") != "none"
+                    and parsed.get("main", "rc-manager", fallback="") != "unmanaged"):
+                raise ReviewRequired("NetworkManager manages the resolver. Use the reviewed connection profile instead.")
+        desired = resolver_config(contents, approved) if wants_dns else ""
+        if desired == contents:
+            return "Verified the approved manual resolver configuration."
+        if self.module.check_mode:
+            self.changed = True
+            return "Would update the backed-up, manually owned resolver file."
+        self.deploy({config: desired})
+        return "Updated the manually owned resolver file. Verify resolution against an approved internal zone."
+
+    def dns_nm(self, uuid, approved, current):
+        nm = "/usr/bin/nmcli"
+        if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid):
+            raise ReviewRequired("stig_dns_nm_connection_uuid must be the UUID of a managed profile.")
+        uuid = uuid.lower()
+        if self.unit_state("NetworkManager.service") != "active":
+            raise ReviewRequired("NetworkManager is inactive. Identify the resolver owner.")
+        query = [nm, "-e", "no", "-g"]
+        active_uuids = self.command(query + ["UUID", "connection", "show", "--active"]).stdout.split()
+        if uuid not in active_uuids:
+            raise ReviewRequired("The approved NetworkManager connection profile is not active.")
+        profiles = self.command([nm, "-t", "-e", "no", "-f", "UUID,FILENAME", "connection", "show"]).stdout
+        match = next((line.partition(":")[2] for line in profiles.splitlines() if line.startswith(uuid + ":")), "")
+        if (not match or os.path.islink(match) or not os.path.isfile(match)
+                or not os.path.realpath(match).startswith(
+                    ("/etc/NetworkManager/system-connections/", "/etc/sysconfig/network-scripts/")
+                )):
+            raise ReviewRequired("The NetworkManager profile is not a local persistent file. Update its upstream source.")
+        prior = {}
+        desired = {}
+
+        def read_property(key):
+            result = self.command(query + [key, "connection", "show", "uuid", uuid]).stdout.strip()
+            if result == "--":
+                return ""
+            if key.endswith(".dns"):
+                return re.sub(r"[\s,]+", ",", result).strip(",")
+            return result
+
+        for family in ("ipv4", "ipv6"):
+            addresses = [value for value in approved if ipaddress.ip_address(value).version == int(family[-1])]
+            method = read_property(family + ".method")
+            if method in ("disabled", "ignore", "link-local"):
+                if addresses:
+                    raise ReviewRequired("The selected profile cannot use the supplied {} DNS servers.".format(family))
+                continue
+            prior[family + ".dns"] = read_property(family + ".dns")
+            prior[family + ".ignore-auto-dns"] = read_property(family + ".ignore-auto-dns")
+            desired[family + ".dns"] = ",".join(addresses)
+            desired[family + ".ignore-auto-dns"] = "yes"
+        normal = all(value in current for value in approved)
+        if desired == prior:
+            return (
+                "Approved DNS servers are saved in the selected profile and active in resolv.conf."
+                if normal else
+                "Approved DNS servers are staged in the profile. Verify after a reviewed profile reactivation."
+            )
+        if self.module.check_mode:
+            self.changed = True
+            return "Would save approved DNS servers to the NetworkManager profile without reactivating it."
+        if self.module.params["backup"]:
+            # Backups must stay out of directories NetworkManager scans for connection profiles.
+            directory = "/var/lib/rhel8-stig-network-backups"
+            try:
+                os.mkdir(directory, 0o700)
+            except FileExistsError:
+                pass
+            metadata = os.lstat(directory)
+            if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o077:
+                raise ReviewRequired("The NetworkManager backup directory must be root owned and private.")
+            descriptor, backup = tempfile.mkstemp(prefix="nm-profile-", dir=directory)
+            os.close(descriptor)
+            shutil.copyfile(match, backup)
+            self.backups.append(backup)
+
+        def modify(settings):
+            arguments = [nm, "connection", "modify", "uuid", uuid]
+            for key, value in settings.items():
+                arguments.extend((key, value))
+            self.command(arguments)
+
+        try:
+            modify(desired)
+            for key, expected in desired.items():
+                if read_property(key) != expected:
+                    raise ReviewRequired("NetworkManager did not retain the approved " + key + " settings.")
+        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+            try:
+                modify(prior)
+            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                self.module.fail_json(msg="Could not restore the NetworkManager profile DNS settings", backups=self.backups)
+            raise
+        self.changed = True
+        return "Approved DNS servers saved in the NetworkManager profile. Reactivate it in a maintenance window and verify resolution."
+
+    def check_module_use(self, name):
+        linux_name = name.replace("-", "_")
+        builtin = re.compile(r"(?:^|/)" + re.escape(linux_name).replace("_", "[-_]") + r"\.ko(?:\.\w+)?$")
+        for manifest in glob.glob("/lib/modules/*/modules.builtin"):
+            if any(builtin.search(entry) for entry in read(manifest).splitlines()):
+                raise ReviewRequired("An installed kernel builds in {}. Select a suitable kernel with the site owner.".format(name))
+        if name == "cramfs":
+            mounted = re.search(r"(?m) - cramfs ", read("/proc/self/mountinfo"))
+            persistent = re.search(r"(?m)^[ \t]*[^# \t\n]+[ \t]+\S+[ \t]+cramfs(?:\s|$)", read("/etc/fstab"))
+            if mounted or persistent:
+                raise ReviewRequired("A mounted or fstab-declared cramfs filesystem is present.")
+        modinfo = self.command(["/usr/sbin/modinfo", "-F", "filename", name], check=False)
+        if modinfo.returncode == 0 and "builtin" in modinfo.stdout.lower():
+            raise ReviewRequired("The running kernel builds in {}.".format(name))
+        if glob.glob("/sys/module/" + linux_name + "/holders/*"):
+            raise ReviewRequired("Other loaded kernel modules depend on {}.".format(name))
+        for line in read("/proc/modules").splitlines():
+            fields = line.split()
+            if not fields or fields[0] != linux_name:
+                continue
+            if len(fields) < 5 or fields[2] != "0" or fields[3] != "-" or fields[4] != "Live":
+                raise ReviewRequired("{} is loaded with reported users/dependencies or changing state.".format(name))
+            if not self.module.params["loaded_module_block_reviewed"]:
+                raise ReviewRequired("{} is loaded. Confirm workload and hardware dependencies before setting stig_loaded_module_block_reviewed.".format(name))
+            return True
+        if os.path.isdir("/sys/module/" + linux_name):
+            raise ReviewRequired("{} is present in sysfs without a normal unloadable module record.".format(name))
+        return False
+
+    def module_images(self, name):
+        if self.initramfs_contents is None:
+            self.initramfs_contents = {}
+            reader = shutil.which("lsinitrd")
+            images = sorted(path for path in glob.glob("/boot/initramfs-*.img") if not path.endswith("kdump.img"))
+            for image in images:
+                if not reader or not os.path.isfile(image):
+                    self.initramfs_contents[image] = None
+                    continue
+                result = self.command([reader, image], check=False)
+                self.initramfs_contents[image] = result.stdout if result.returncode == 0 else None
+        if not any(not os.path.basename(file).startswith("initramfs-0-rescue-") for file in self.initramfs_contents):
+            return "The normal boot initramfs layout was not found. Verify the boot images before rebooting."
+        pattern = re.escape(name.replace("-", "_")).replace("_", "[-_]")
+        present = []
+        unreadable = []
+        for file, listing in self.initramfs_contents.items():
+            if listing is None:
+                unreadable.append(os.path.basename(file))
+            elif re.search(r"(?:^|/)" + pattern + r"\.ko(?:\.[a-z0-9]+)?(?:\s|$)", listing):
+                present.append(os.path.basename(file))
+        notes = []
+        if present:
+            notes.append("Existing boot images contain {}: {}. Rebuild or document approved recovery images before rebooting.".format(
+                name, ", ".join(present)))
+        if unreadable:
+            notes.append("Could not inspect these boot images: {}.".format(", ".join(unreadable)))
+        return " ".join(notes)
+
+    def disable_module(self, name):
+        loaded = self.check_module_use(name)
+        pattern = re.escape(name.replace("-", "_")).replace("_", "[-_]")
+        directive = re.compile(r"^\s*(install|blacklist)\s+" + pattern + r"(?:\s+(.*))?$")
+        canonical = {"install": "install " + name + " /bin/false", "blacklist": "blacklist " + name}
+
+        def parse(line):
+            match = directive.fullmatch(line.partition("#")[0].strip())
+            return (match.group(1), (match.group(2) or "").strip()) if match else ("", "")
+
+        def is_correct(parsed):
+            return parsed in (("install", "/bin/false"), ("blacklist", ""))
+
+        modprobe = ["/usr/sbin/modprobe", "--showconfig"]
+        initial = [parse(line) for line in self.command(modprobe).stdout.splitlines()]
+        conflicts = Counter(value for value in initial if value[0] and not is_correct(value))
+        local = {}
+        local_conflicts = Counter()
+        good = set()
+        for path in sorted(glob.glob("/etc/modprobe.d/*.conf")):
+            if os.path.islink(path) or not os.path.isfile(path) or not os.path.realpath(path).startswith("/etc/modprobe.d/"):
+                continue
+            lines = read(path).splitlines()
+            for line in lines:
+                item = parse(line)
+                if item[0]:
+                    if line.rstrip().endswith("\\"):
+                        raise ReviewRequired("A continued {} modprobe setting must be reviewed: {}.".format(name, path))
+                    if is_correct(item):
+                        good.add(item[0])
+                    else:
+                        local_conflicts[item] += 1
+                        local[path] = lines
+        if conflicts - local_conflicts:
+            raise ReviewRequired("The effective modprobe policy contains a competing {} directive outside editable local files.".format(name))
+        edits = {}
+        for path, lines in local.items():
+            replacement = []
+            for line in lines:
+                item = parse(line)
+                if not item[0] or is_correct(item):
+                    replacement.append(line)
+                    continue
+                replacement.append(annotated(line))
+                if item[0] not in good:
+                    replacement.append(canonical[item[0]])
+                    good.add(item[0])
+            edits[path] = config_text(replacement)
+        path = "/etc/modprobe.d/90-rhel8-stig-" + name + ".conf"
+        if any(kind not in good for kind in canonical):
+            if os.path.islink(path) or os.path.lexists(path) and not os.path.isfile(path):
+                raise ReviewRequired("The managed modprobe path is a link or special file: " + path)
+            previous = edits.get(path, read(path) if os.path.isfile(path) else "")
+            if previous and not previous.endswith("\n"):
+                previous += "\n"
+            edits[path] = previous + "".join(canonical[key] + "\n" for key in canonical if key not in good)
+        dracut = "/etc/dracut.conf.d/90-rhel8-stig-" + name + ".conf"
+        if (not os.path.isdir("/etc/dracut.conf.d") or os.path.islink(dracut)
+                or os.path.lexists(dracut) and not os.path.isfile(dracut)):
+            raise ReviewRequired("Review the authoritative dracut configuration for future initramfs builds.")
+        before = read(dracut) if os.path.isfile(dracut) else ""
+        omission = 'omit_drivers+=" ' + name + ' "'
+        if omission not in (line.strip() for line in before.splitlines()):
+            edits[dracut] = config_text(before.splitlines() + [omission])
+
+        def validate():
+            effective = [parse(line) for line in self.command(modprobe).stdout.splitlines()]
+            selected = {item for item in effective if item[0]}
+            if selected != {("install", "/bin/false"), ("blacklist", "")}:
+                raise ReviewRequired("Effective modprobe settings did not confirm both restrictions for " + name)
+
+        boot_note = self.module_images(name)
+        if self.module.check_mode and edits:
+            self.changed = True
+            return "Would block {} and omit it from future initramfs images. {}".format(name, boot_note).strip()
+        changed = self.deploy(edits, validate=validate)
+        if not boot_note and (changed or loaded):
+            self.reboot = True
+        return (
+            "Verified modprobe install/blacklist and future initramfs omission for {}. {}".format(name, boot_note).strip()
+            + (" Reboot pending." if not boot_note and (changed or loaded) else "")
+        )
+
+
 def main():
     module = AnsibleModule(
         argument_spec={
@@ -663,6 +999,11 @@ def main():
             "ntp_servers": {"type": "list", "elements": "str", "default": []},
             "ipv4_router": {"type": "bool", "default": False},
             "firewalld_start_reviewed": {"type": "bool", "default": False},
+            "dns_servers": {"type": "list", "elements": "str", "default": []},
+            "dns_nm_connection_uuid": {"type": "str", "default": ""},
+            "dns_static_resolv_conf": {"type": "bool", "default": False},
+            "dns_cloud_ha_exception": {"type": "bool", "default": False},
+            "loaded_module_block_reviewed": {"type": "bool", "default": False},
         },
         supports_check_mode=True,
     )

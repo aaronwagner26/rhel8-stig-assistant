@@ -44,6 +44,33 @@ stig_enabled:
   V-244531: false  # Interactive home file modes
   V-230257: false  # System command modes
   V-244545: false  # Enable fapolicyd
+  V-230302: false  # noexec on approved local home mounts
+  V-230316: false  # Redundant approved DNS resolvers
+  V-230318: false  # Owners of world-writable directories
+  V-230319: false  # Groups of world-writable directories
+  V-230322: false  # Primary group on local interactive home directories
+  V-230351: false  # GNOME lock on smart-card removal
+  V-230492: false  # Prevent EPEL repository use
+  V-230560: false  # iprutils mission exception or reviewed removal
+  V-230561: false  # tuned mission exception or reviewed removal
+  V-244519: false  # Approved GNOME graphical login banner
+  V-244532: false  # Approved groups on local interactive home contents
+  V-244536: false  # Hide the user list at graphical login
+  V-251718: false  # Approved default boot target
+  V-230494: false  # Block ATM
+  V-230495: false  # Block CAN
+  V-230496: false  # Block SCTP
+  V-230497: false  # Block TIPC
+  V-230498: false  # Block cramfs
+  V-230499: false  # Block IEEE 1394 FireWire
+
+# Optional STIG Viewer checklist selection. File paths refer to the controller.
+# Set one path for one target, or map each target IP or inventory name to its file.
+# Open findings with false switches require explicit approval by ID.
+stig_ckl_file: ""
+stig_ckl_files: {}
+stig_ckl_approved_ids: []
+stig_ckl_allow_unidentified: false
 
 stig_backup: true
 stig_allow_reboot: false
@@ -73,14 +100,32 @@ stig_owner_repairs: {}
 stig_group_repairs: {}
 stig_storage_sample_limit: 15
 stig_usb_rebuild_initramfs: false
+stig_noexec_home_mounts: []
+stig_public_directory_owner_repairs: {}
+stig_public_directory_group_repairs: {}
+stig_home_root_group_repairs: {}
+stig_home_content_group_repairs: {}
 
 # Network
 stig_ntp_servers: []
 stig_ipv4_router: false
 stig_firewalld_start_reviewed: false
+stig_dns_servers: []
+stig_dns_nm_connection_uuid: ""
+stig_dns_static_resolv_conf: false
+stig_dns_cloud_ha_exception: false
+stig_loaded_module_block_reviewed: false
 
 # Authentication
 stig_sssd_smartcard_ready: false
 stig_sssd_ca_source: ""
 stig_sudo_password_access_verified: false
 stig_sudo_rewrite_paths: []
+
+# Desktop and packages
+stig_epel_repo_files: []
+stig_remove_unneeded_packages: []
+stig_mission_packages: []
+stig_boot_text_approved: false
+stig_graphical_target_exception: false
+stig_gnome_login_banner: ""

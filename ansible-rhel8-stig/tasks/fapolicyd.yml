@@ -1,13 +1,13 @@
 ---
 - name: Apply reviewed fapolicyd service and enforcement controls
-  when: (stig_enabled['V-244545'] | bool) or (stig_enabled['V-244546'] | bool)
+  when: (stig_run_enabled['V-244545'] | bool) or (stig_run_enabled['V-244546'] | bool)
   block:
     - name: Verify the allowlist and apply the selected fapolicyd controls
       stig_rhel8_platform:
         action: fapolicyd
         backup: "{{ stig_backup }}"
-        enable_fapolicyd: "{{ stig_enabled['V-244545'] }}"
-        enforce_fapolicyd: "{{ stig_enabled['V-244546'] }}"
+        enable_fapolicyd: "{{ stig_run_enabled['V-244545'] }}"
+        enforce_fapolicyd: "{{ stig_run_enabled['V-244546'] }}"
         fapolicyd_reviewed: "{{ stig_fapolicyd_enforcement_reviewed }}"
       register: stig_fapolicyd_result
 

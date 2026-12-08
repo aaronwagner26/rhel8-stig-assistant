@@ -1,0 +1,47 @@
+---
+- name: Inspect and remediate selected desktop and package findings
+  stig_rhel8_desktop_packages:
+    action: "{{ item.action }}"
+    backup: "{{ stig_backup | bool }}"
+    epel_repo_files: "{{ stig_epel_repo_files | default([]) }}"
+    mission_packages: "{{ stig_mission_packages | default([]) }}"
+    remove_packages: "{{ stig_remove_unneeded_packages | default([]) }}"
+    boot_text_approved: "{{ stig_boot_text_approved | default(false) | bool }}"
+    graphical_target_exception: "{{ stig_graphical_target_exception | default(false) | bool }}"
+    login_banner: "{{ stig_gnome_login_banner | default('') }}"
+  register: stig_additional_system_results
+  loop:
+    - { id: V-230351, action: smartcard_lock }
+    - { id: V-230492, action: epel }
+    - { id: V-230560, action: iprutils }
+    - { id: V-230561, action: tuned }
+    - { id: V-244519, action: banner }
+    - { id: V-244536, action: user_list }
+    - { id: V-251718, action: boot_target }
+  loop_control:
+    label: "{{ item.id }}"
+  when: stig_run_enabled[item.id] | bool
+
+- name: Queue dconf compilation for the selected GNOME findings
+  ansible.builtin.debug:
+    msg: "GNOME database sources changed or need compilation."
+  changed_when: true
+  notify: Compile dconf databases
+  when: stig_additional_system_results.results | selectattr('compile_dconf', 'defined') | selectattr('compile_dconf') | list | length > 0
+
+- name: Record desktop and package finding results
+  ansible.builtin.set_fact:
+    stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
+    stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
+  loop: "{{ stig_additional_system_results.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when: not item.skipped | default(false)
+
+- name: List desktop and package configuration backups
+  ansible.builtin.debug:
+    var: item.backup_files
+  loop: "{{ stig_additional_system_results.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when: item.backup_files | default([]) | length > 0

@@ -82,10 +82,14 @@ def mount_inventory():
     return mounts
 
 
-def mount_for(path, mounts):
+def mounted_path(path, mounts):
     while path not in mounts and path != "/":
         path = os.path.dirname(path)
-    return mounts.get(path, {})
+    return path
+
+
+def mount_for(path, mounts):
+    return mounts.get(mounted_path(path, mounts), {})
 
 
 def backup_file(path):
@@ -166,55 +170,95 @@ def fstab_entry(line):
     return re.match(r"^\s*([^\s#]+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
 
 
-def update_fstab(original, approved):
+def update_fstab(original, settings):
+    """Stage each reviewed mount with all selected restrictions in one edit."""
     lines = original.splitlines(keepends=True)
     entries = collections.defaultdict(list)
     for index, line in enumerate(lines):
         match = fstab_entry(line)
         if match:
             entries[unescape(match.group(2))].append((index, match))
-    persistent = set()
-    changes = {}
-    unresolved = []
-    for path, records in entries.items():
+    persistent = {rule: set() for rule in settings}
+    changed = {rule: set() for rule in settings}
+    unresolved = {rule: [] for rule in settings}
+    candidates = collections.defaultdict(list)
+    for rule, control in settings.items():
+        for path in sorted(control["targets"]):
+            candidates[path].append(rule)
+    for path, rules in sorted(candidates.items()):
+        records = entries.get(path, [])
         if len(records) != 1:
-            if path in approved:
-                unresolved.append("{} (multiple active fstab entries)".format(path))
+            reason = "multiple active fstab entries" if records else "no active fstab entry"
+            for rule in rules:
+                unresolved[rule].append("{} ({})".format(path, reason))
             continue
         index, match = records[0]
         options = match.group(4).split(",")
-        if "nodev" in options and "dev" not in options:
-            persistent.add(path)
-        elif path in approved:
-            options = [option for option in options if option not in ("nodev", "dev")]
-            options.append("nodev")
+        changed_rules = []
+        for rule in rules:
+            control = settings[rule]
+            option, opposite = control["option"], control["opposite"]
+            if option in options and opposite not in options:
+                persistent[rule].add(path)
+            elif path in control["approved"]:
+                options = [value for value in options if value not in (option, opposite)] + [option]
+                persistent[rule].add(path)
+                changed[rule].add(path)
+                changed_rules.append(rule)
+            else:
+                unresolved[rule].append("{} ({} needs reviewed approval)".format(path, option))
+        if changed_rules:
             start, end = match.span(4)
             line = lines[index]
-            changes[index] = comment_line("V-230301", line, line[:start] + ",".join(options) + line[end:])
-            persistent.add(path)
-    unresolved.extend("{} (no active fstab entry)".format(path) for path in approved - entries.keys())
-    for index, replacement in changes.items():
-        lines[index] = replacement
-    return "".join(lines), persistent, unresolved
+            lines[index] = comment_line(", ".join(changed_rules), line, line[:start] + ",".join(options) + line[end:])
+    return "".join(lines), persistent, changed, unresolved
 
 
-def nodev(policy, mounts):
-    targets = {path for path, entry in mounts.items() if entry["block"] and path != "/"}
-    requested = set(policy["nodev_mounts"])
-    for path in requested:
-        path_parts(path)
+def home_mounts(mounts):
+    targets, review = set(), []
+    for _, (_, _, home) in interactive_accounts().items():
+        try:
+            path_parts(home)
+            if os.path.realpath(home) != home:
+                review.append("{} (resolve the home symlink/mount boundary manually)".format(home))
+                continue
+            target = mounted_path(home, mounts)
+            if target == "/" or not mounts.get(target, {}).get("local"):
+                review.append("{} ({} is the root or a nonlocal mount)".format(home, target))
+            else:
+                targets.add(target)
+        except ValueError as exc:
+            review.append(str(exc))
+    return targets, review
+
+
+def mount_restrictions(policy, mounts, enabled):
+    settings = {}
+    if "V-230301" in enabled:
+        settings["V-230301"] = {"option": "nodev", "opposite": "dev", "review": [],
+                               "targets": {path for path, entry in mounts.items() if entry["block"] and path != "/"},
+                               "approved": set(policy["nodev_mounts"])}
+    if "V-230302" in enabled:
+        targets, review = home_mounts(mounts)
+        settings["V-230302"] = {"option": "noexec", "opposite": "exec", "review": review,
+                               "targets": targets, "approved": set(policy["noexec_home_mounts"])}
     path = "/etc/fstab"
     original, state = read_config(path)
-    updated, persistent, unresolved = update_fstab(original, requested & targets)
-    unresolved.extend("{} (not a mounted non-root block filesystem)".format(path) for path in sorted(requested - targets))
-    unresolved.extend("{} (review its mount source/options)".format(path) for path in sorted(targets - persistent)
-                      if not any(entry.startswith(path + " (") for entry in unresolved))
-    changed, backup = write_config(path, updated, original, state, policy["backup"], policy["dry_run"],
-                                   lambda candidate: checked("findmnt", "--verify", "--tab-file", candidate))
-    pending = [path for path in sorted(targets & persistent) if "nodev" not in mounts[path]["options"]]
-    return {"changed": changed, "reboot_required": bool(pending), "backup": backup,
-            "detail": {"block_mounts": len(targets), "review": unresolved,
-                       "nodev_pending_reboot": pending}}
+    updated, persistent, changed, unresolved = update_fstab(original, settings)
+    _, backup = write_config(path, updated, original, state, policy["backup"], policy["dry_run"],
+                             lambda candidate: checked("findmnt", "--verify", "--tab-file", candidate))
+    results = {}
+    for rule, control in settings.items():
+        option = control["option"]
+        review = control["review"] + unresolved[rule]
+        review.extend("{} (approved path is outside this control's detected mount scope)".format(path)
+                      for path in sorted(control["approved"] - control["targets"]))
+        pending = [path for path in sorted(persistent[rule]) if option not in mounts[path]["options"]]
+        results[rule] = {"changed": bool(changed[rule]), "reboot_required": bool(pending),
+                         "backup": backup if changed[rule] else "",
+                         "detail": {"mounts_examined": len(control["targets"]), "review": review,
+                                    "fstab_adjustments": sorted(changed[rule]), option + "_pending_reboot": pending}}
+    return results
 
 
 def usb_mounted_devices():
@@ -431,12 +475,13 @@ def id_exists(attribute, number):
     return True
 
 
+def account_id(attribute, name):
+    return pwd.getpwnam(name).pw_uid if attribute == "owner" else grp.getgrnam(name).gr_gid
+
+
 def ownership(path, attribute, value, state, dry_run, result):
     try:
-        if attribute == "owner":
-            intended = pwd.getpwnam(value).pw_uid
-        else:
-            intended = grp.getgrnam(value).gr_gid
+        intended = account_id(attribute, value)
         fd = open_path(path)
         try:
             actual = os.fstat(fd)
@@ -465,6 +510,7 @@ def ownership(path, attribute, value, state, dry_run, result):
                         result.record(path, "requested ownership was not effective")
                         return
                 result.adjust(path, getattr(state, identity_field), intended)
+                return intended
         finally:
             os.close(fd)
     except (ValueError, TypeError, OSError, KeyError) as exc:
@@ -472,7 +518,8 @@ def ownership(path, attribute, value, state, dry_run, result):
 
 
 def scan_filesystems(policy, mounts, enabled):
-    ids = {"V-230326": "owner", "V-230327": "group", "V-230243": "sticky"}
+    ids = {"V-230326": "owner", "V-230327": "group", "V-230243": "sticky",
+           "V-230318": "public_owner", "V-230319": "public_group"}
     scans = {ids[rule]: ScanResult(policy["sample_limit"]) for rule in enabled}
     local_roots = sorted(path for path, details in mounts.items() if details["local"])
 
@@ -481,17 +528,39 @@ def scan_filesystems(policy, mounts, enabled):
             result.record(path, reason)
 
     def inspect(path, state):
-        if "sticky" in scans and stat.S_ISDIR(state.st_mode) and state.st_mode & 0o002 and not state.st_mode & stat.S_ISVTX:
+        public = stat.S_ISDIR(state.st_mode) and state.st_mode & 0o002
+        if "sticky" in scans and public and not state.st_mode & stat.S_ISVTX:
             edit_mode(path, state, stat.S_IMODE(state.st_mode) | stat.S_ISVTX, policy["dry_run"], scans["sticky"])
         for attribute, number in (("owner", state.st_uid), ("group", state.st_gid)):
-            if attribute not in scans or id_exists(attribute, number):
+            public_key = "public_" + attribute
+            if attribute not in scans and (not public or public_key not in scans):
                 continue
-            result = scans[attribute]
-            repairs = policy[attribute + "_repairs"]
-            if path in repairs:
-                ownership(path, attribute, repairs[path], state, policy["dry_run"], result)
+            assigned = id_exists(attribute, number)
+            orphan = attribute in scans and not assigned
+            reviewed = policy[public_key + "_repairs"].get(path)
+            public_needs_review = (public and public_key in scans
+                                   and not public_identity_approved(attribute, number, assigned, reviewed))
+            if not orphan and not public_needs_review:
+                continue
+            orphan_target = policy[attribute + "_repairs"].get(path) if orphan else None
+            if public_needs_review:
+                result = scans[public_key]
+                if not reviewed or (orphan_target and orphan_target != reviewed):
+                    reason = ("conflicting reviewed ownership mappings" if reviewed else
+                              "public directory has unapproved {} ID {}".format(attribute, number))
+                    result.record(path, reason)
+                    if orphan:
+                        scans[attribute].record(path, reason)
+                    continue
+                assigned_to = ownership(path, attribute, reviewed, state, policy["dry_run"], result)
+                if orphan and assigned_to is not None:
+                    scans[attribute].adjust(path, number, assigned_to)
+                elif orphan:
+                    scans[attribute].record(path, "review the public-directory ownership repair")
+            elif orphan_target:
+                ownership(path, attribute, orphan_target, state, policy["dry_run"], scans[attribute])
             else:
-                result.record(path, "unassigned {} ID {}".format(attribute, number))
+                scans[attribute].record(path, "unassigned {} ID {}".format(attribute, number))
 
     if not local_roots:
         report("/", "no supported local persistent mount found")
@@ -507,6 +576,19 @@ def scan_filesystems(policy, mounts, enabled):
         except OSError as exc:
             report(root, str(exc))
     return {rule: scans[ids[rule]].render("{} local persistent mounts".format(len(local_roots))) for rule in enabled}
+
+
+def public_identity_approved(attribute, number, assigned, reviewed):
+    if not assigned:
+        return False
+    if number < 1000:
+        return True
+    try:
+        entry = pwd.getpwuid(number) if attribute == "owner" else grp.getgrgid(number)
+        current = entry.pw_name if attribute == "owner" else entry.gr_name
+        return current in {"root", "sys", "bin"} or (reviewed is not None and account_id(attribute, reviewed) == number)
+    except KeyError:
+        return False
 
 
 def ssh_key_modes(policy):
@@ -535,43 +617,122 @@ def ssh_key_modes(policy):
     return result.render("{} SSH private host-key paths".format(len(keys)))
 
 
-def home_modes(policy, mounts):
-    result = ScanResult(policy["sample_limit"])
+def interactive_accounts():
     login, _ = read_config("/etc/login.defs")
     limits = re.findall(r"^\s*UID_MIN\s+(\d+)\b", login, re.M)
-    uid_min = int(limits[-1]) if limits else 1000
+    uid_min = min(int(limits[-1]), 1000) if limits else 1000
     local, _ = read_config("/etc/passwd")
-    homes = set()
+    accounts = {}
     for line in local.splitlines():
         fields = line.split(":")
-        if len(fields) != 7 or not fields[2].isdigit():
-            raise ValueError("Review malformed /etc/passwd before scanning home modes")
+        if len(fields) != 7 or not fields[2].isdigit() or not fields[3].isdigit():
+            raise ValueError("Review malformed /etc/passwd before scanning interactive homes")
         uid = int(fields[2])
         home, shell = fields[5:7]
-        if uid < uid_min or uid == 65534 or shell.rsplit("/", 1)[-1] in ("false", "nologin", "sync", "shutdown", "halt"):
+        if uid == 0 or uid < uid_min or uid == 65534 or shell.rsplit("/", 1)[-1] in ("false", "nologin", "sync", "shutdown", "halt"):
             continue
+        name = fields[0]
+        if not name or name in accounts:
+            raise ValueError("Review duplicate or empty account names in /etc/passwd")
+        accounts[name] = (uid, int(fields[3]), home)
+    return accounts
+
+
+def approved_home_records(mounts, report):
+    candidates = collections.defaultdict(list)
+    for name, (uid, primary_gid, home) in interactive_accounts().items():
+        candidates[home].append((name, uid, primary_gid))
+    homes = {}
+    for home, accounts in candidates.items():
+        if len(accounts) != 1:
+            report(home, "shared between multiple local accounts")
+            continue
+        name, uid, primary_gid = accounts[0]
         try:
             path_parts(home)
-        except ValueError as exc:
-            result.record(home, str(exc))
+            home_state = os.lstat(home)
+        except (OSError, ValueError) as exc:
+            report(home, str(exc))
             continue
-        if not os.path.lexists(home):
-            continue
-        home_state = os.lstat(home)
         if (home == "/" or os.path.realpath(home) != home or not stat.S_ISDIR(home_state.st_mode)
                 or home_state.st_uid != uid or not mount_for(home, mounts).get("local")):
-            result.record(home, "home is a link, nonlocal, root path, or not owned by the account")
+            report(home, "home is a link, nonlocal, root path, or not owned by the account")
             continue
-        homes.add(home)
-    for home in sorted(homes):
+        homes[home] = (name, uid, primary_gid, home_state)
+    return homes
+
+
+def repair_home_group(path, state, approved_group, allowed_groups, dry_run, result):
+    if not approved_group:
+        result.record(path, "group ID {} requires a reviewed mapping".format(state.st_gid))
+        return
+    try:
+        intended = account_id("group", approved_group)
+    except KeyError:
+        result.record(path, "approved group {} does not resolve".format(approved_group))
+        return
+    if intended not in allowed_groups:
+        result.record(path, "approved group {} is outside this home's required group scope".format(approved_group))
+        return
+    ownership(path, "group", approved_group, state, dry_run, result)
+
+
+def scan_homes(policy, mounts, enabled):
+    scans = {rule: ScanResult(policy["sample_limit"]) for rule in enabled}
+
+    def report(path, reason):
+        for result in scans.values():
+            result.record(path, reason)
+
+    homes = approved_home_records(mounts, report)
+    root_groups = scans.get("V-230322")
+    content_groups = scans.get("V-244532")
+    modes = scans.get("V-244531")
+
+    def report_contents(path, reason):
+        if modes:
+            modes.record(path, reason)
+        if content_groups:
+            content_groups.record(path, reason)
+
+    for home, (name, uid, primary_gid, home_state) in sorted(homes.items()):
+        if root_groups and (home_state.st_gid != primary_gid or not id_exists("group", primary_gid)):
+            repair_home_group(home, home_state, policy["home_root_group_repairs"].get(home),
+                              {primary_gid}, policy["dry_run"], root_groups)
+        if not content_groups and not modes:
+            continue
+        groups = None
+        if content_groups:
+            try:
+                account = pwd.getpwnam(name)
+                if (account.pw_uid, account.pw_gid) != (uid, primary_gid):
+                    raise ValueError("NSS account and local passwd identity disagree")
+                groups = set(os.getgrouplist(name, primary_gid))
+            except (KeyError, OSError, ValueError) as exc:
+                content_groups.record(home, str(exc))
         submounts = {path for path in mounts if path != home and underneath(path, home)}
         for path in sorted(submounts):
-            result.record(path, "nested home mount excluded")
-        for path, state in walk_tree(home, submounts, result.record, hidden=False):
+            report_contents(path, "nested home mount excluded")
+        nested_homes = {path for path in homes if path != home and underneath(path, home)}
+        for path in sorted(nested_homes):
+            if content_groups:
+                content_groups.record(path, "nested account home is assessed independently")
+        for path, state in walk_tree(home, submounts | nested_homes, report_contents, hidden=bool(content_groups)):
+            if not stat.S_ISDIR(state.st_mode) and not stat.S_ISREG(state.st_mode):
+                continue
+            if groups is not None and (state.st_gid not in groups or not id_exists("group", state.st_gid)):
+                if state.st_uid != uid:
+                    content_groups.record(path, "file or directory is owned by another account")
+                else:
+                    repair_home_group(path, state, policy["home_content_group_repairs"].get(path),
+                                      groups, policy["dry_run"], content_groups)
             mode = stat.S_IMODE(state.st_mode)
-            if (stat.S_ISDIR(state.st_mode) or stat.S_ISREG(state.st_mode)) and mode & ~0o750:
-                edit_mode(path, state, mode & 0o750, policy["dry_run"], result)
-    return result.render("{} local interactive homes, excluding dot paths".format(len(homes)))
+            if modes and mode & ~0o750 and not any(part.startswith(".") for part in os.path.relpath(path, home).split(os.sep)):
+                edit_mode(path, state, mode & 0o750, policy["dry_run"], modes)
+    scope = {"V-230322": "top-level directories", "V-244532": "file and directory group memberships",
+             "V-244531": "file and directory modes excluding dot paths"}
+    return {rule: result.render("{} local interactive homes, {}".format(len(homes), scope[rule]))
+            for rule, result in scans.items()}
 
 
 def command_modes(policy, mounts):
@@ -610,31 +771,64 @@ def command_modes(policy, mounts):
     return result.render("{} local system-command roots".format(len(roots)))
 
 
+def validate_repair_maps(policy):
+    rule_maps = {
+        "V-230326": ("owner", "owner_repairs"),
+        "V-230318": ("owner", "public_owner_repairs"),
+        "V-230327": ("group", "group_repairs"),
+        "V-230319": ("group", "public_group_repairs"),
+        "V-230322": ("group", "home_root_group_repairs"),
+        "V-244532": ("group", "home_content_group_repairs"),
+    }
+    assignments = {}
+    for rule, (attribute, name) in rule_maps.items():
+        repairs = policy.setdefault(name, {})
+        if not isinstance(repairs, dict):
+            raise ValueError("{} must be a mapping of absolute paths to approved names".format(name))
+        for path, value in repairs.items():
+            path_parts(path)
+            if not isinstance(value, str) or not value:
+                raise ValueError("{} requires a nonempty account or group name".format(path))
+            if rule not in policy["enabled"]:
+                continue
+            key = (attribute, path)
+            prior = assignments.get(key)
+            if prior and prior[1] != value:
+                raise ValueError("{} has conflicting {} mappings for {} and {}".format(path, attribute, prior[0], rule))
+            assignments[key] = (rule, value)
+
+
 def main():
     policy = json.loads(sys.argv[1])
     if not 0 <= policy["sample_limit"] <= 1000:
         raise ValueError("stig_storage_sample_limit must be between 0 and 1000")
-    for name in ("owner_repairs", "group_repairs"):
-        if not isinstance(policy[name], dict):
-            raise ValueError("{} must be a mapping of absolute paths to approved names".format(name))
-        for path, value in policy[name].items():
+    validate_repair_maps(policy)
+    for name in ("nodev_mounts", "noexec_home_mounts"):
+        mount_paths = policy.setdefault(name, [])
+        if not isinstance(mount_paths, list):
+            raise ValueError("stig_{} must be a list of reviewed absolute mount paths".format(name))
+        for path in mount_paths:
             path_parts(path)
-            if not isinstance(value, str) or not value:
-                raise ValueError("{} requires a nonempty account or group name".format(path))
-    if not isinstance(policy["nodev_mounts"], list):
-        raise ValueError("stig_nodev_mounts must be a list of reviewed absolute mount paths")
     mounts = mount_inventory()
     controls = {
-        "V-230301": lambda: nodev(policy, mounts),
         "V-230503": lambda: disable_usb(policy),
         "V-230287": lambda: ssh_key_modes(policy),
-        "V-244531": lambda: home_modes(policy, mounts),
         "V-230257": lambda: command_modes(policy, mounts),
     }
     results = {}
-    disk_scan_ids = {"V-230326", "V-230327", "V-230243"} & set(policy["enabled"])
-    if disk_scan_ids:
-        results.update(scan_filesystems(policy, mounts, disk_scan_ids))
+    selected = set(policy["enabled"])
+    for action, rules in (
+        (mount_restrictions, {"V-230301", "V-230302"}),
+        (scan_filesystems, {"V-230326", "V-230327", "V-230243", "V-230318", "V-230319"}),
+        (scan_homes, {"V-244531", "V-244532", "V-230322"}),
+    ):
+        applicable = selected & rules
+        if not applicable:
+            continue
+        try:
+            results.update(action(policy, mounts, applicable))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            results.update({rule: {"detail": {"review": [str(exc)]}} for rule in applicable})
     for rule in policy["enabled"]:
         if rule not in controls:
             continue

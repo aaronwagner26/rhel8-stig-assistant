@@ -1,0 +1,94 @@
+---
+- name: Validate checklist selector inputs
+  ansible.builtin.assert:
+    that:
+      - stig_ckl_file is string
+      - stig_ckl_files is mapping
+      - stig_ckl_approved_ids is sequence and stig_ckl_approved_ids is not string and stig_ckl_approved_ids is not mapping
+      - stig_ckl_approved_ids | reject('string') | list | length == 0
+      - stig_ckl_allow_unidentified is boolean
+      - stig_ckl_files | dict2items | map(attribute='value') | reject('string') | list | length == 0
+    fail_msg: Use a single checklist path or a target-to-checklist map, a list of V-numbers, and boolean flags.
+    quiet: true
+  tags: [always]
+
+- name: Resolve checklist selections before the first host is changed
+  when:
+    - inventory_hostname == ansible_play_hosts_all[0]
+    - stig_ckl_file | length > 0 or stig_ckl_files | length > 0
+  tags: [always]
+  block:
+    - name: Identify the endpoints of all targeted inventory hosts
+      ansible.builtin.set_fact:
+        _stig_ckl_endpoints: >-
+          {{ _stig_ckl_endpoints | default({}) |
+             combine({item: hostvars[item].ansible_host | default(item) | string}) }}
+      loop: "{{ ansible_play_hosts_all }}"
+
+    - name: Read the checklists locally and compute the switches for each target
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir ~ '/files/checklist_select.py' }}"
+        chdir: "{{ playbook_dir }}"
+        stdin: "{{ _stig_ckl_payload | to_json }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      register: _stig_ckl_selection
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+        _stig_ckl_payload:
+          targets: "{{ _stig_ckl_endpoints }}"
+          single_file: "{{ stig_ckl_file }}"
+          files: "{{ stig_ckl_files }}"
+          configured: "{{ stig_enabled }}"
+          approved: "{{ stig_ckl_approved_ids }}"
+          allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
+  rescue:
+    - name: Remove the standalone role when checklist preflight fails
+      ansible.builtin.file:
+        path: "{{ _stig_staged_role.stdout }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+      when: _stig_staged_role.stdout is defined
+
+    - name: Stop the rollout on checklist validation errors
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}"
+
+- name: Set the effective finding switches for this host
+  ansible.builtin.set_fact:
+    stig_run_enabled: "{{ stig_enabled }}"
+  when: stig_ckl_file | length == 0 and stig_ckl_files | length == 0
+  tags: [always]
+
+- name: Apply this target's checklist selection
+  when: stig_ckl_file | length > 0 or stig_ckl_files | length > 0
+  tags: [always]
+  block:
+    - name: Read the computed selection for this inventory host
+      ansible.builtin.set_fact:
+        stig_ckl_result: "{{ (hostvars[ansible_play_hosts_all[0]]._stig_ckl_selection.stdout | from_json)[inventory_hostname] }}"
+
+    - name: Set the effective finding switches from the checklist
+      ansible.builtin.set_fact:
+        stig_run_enabled: "{{ stig_ckl_result.enabled }}"
+
+    - name: Report findings selected and held for review
+      ansible.builtin.debug:
+        msg:
+          selected_open_findings: "{{ stig_ckl_result.selected }}"
+          open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
+          open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
+          checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
