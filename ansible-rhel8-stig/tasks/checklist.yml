@@ -4,8 +4,12 @@
     that:
       - stig_ckl_file is string
       - stig_ckl_files is mapping
-      - stig_ckl_approved_ids is sequence and stig_ckl_approved_ids is not string and stig_ckl_approved_ids is not mapping
-      - stig_ckl_approved_ids | reject('string') | list | length == 0
+      - stig_ckl_auto_enable_open is boolean
+      - >-
+        stig_ckl_auto_enable_open or
+        (stig_ckl_approved_ids is sequence and stig_ckl_approved_ids is not string and
+         stig_ckl_approved_ids is not mapping)
+      - stig_ckl_auto_enable_open or (stig_ckl_approved_ids | reject('string') | list | length == 0)
       - stig_ckl_allow_unidentified is boolean
       - stig_ckl_files | dict2items | map(attribute='value') | reject('string') | list | length == 0
     fail_msg: Use a single checklist path or a target-to-checklist map, a list of V-numbers, and boolean flags.
@@ -47,6 +51,7 @@
           files: "{{ stig_ckl_files }}"
           configured: "{{ stig_enabled }}"
           approved: "{{ stig_ckl_approved_ids }}"
+          auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
           allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
   rescue:
     - name: Remove the standalone role when checklist preflight fails
@@ -88,6 +93,7 @@
     - name: Report findings selected and held for review
       ansible.builtin.debug:
         msg:
+          checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
           selected_open_findings: "{{ stig_ckl_result.selected }}"
           open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
           open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"

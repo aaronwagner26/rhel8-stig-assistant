@@ -18,7 +18,7 @@ Set `TARGET_IP` to a pilot host's inventory IP. Add `-u` for the SSH user and `-
 
 ## Select open findings from a checklist
 
-For one target, put its STIG Viewer `.ckl` or `.cklb` on the Ansible controller and supply its path. The standalone files default to `all`, so one address with a trailing comma is enough to create an inline inventory.
+For one target, put its STIG Viewer `.ckl` or `.cklb` on the Ansible controller and supply its path. The standalone files default to `all`, so one address with a trailing comma is enough to create an inline inventory. Start with check mode to review the selected changes.
 
 ```bash
 ansible-playbook -i '192.0.2.10,' rhel8-stig-standalone-readable.yml \
@@ -31,12 +31,11 @@ For a fleet, pass a private extra-vars file with one checklist per inventory nam
 stig_ckl_files:
   '192.0.2.10': /secure/checklists/host-10.ckl
   '192.0.2.11': /secure/checklists/host-11.cklb
-stig_ckl_approved_ids: [V-230302]
 ```
 
 Pass it with `-e @checklist-selection.yml`. Each targeted host needs one matching checklist in checklist mode. Relative checklist paths are resolved from the playbook's directory on the controller. The play validates every targeted file before starting remediation. It compares IPs when both sides have them. Otherwise it compares inventory and checklist names. It rejects IP mismatches, conflicting statuses, and missing mappings. For an intentionally anonymous export with all asset identifiers blank, `stig_ckl_allow_unidentified: true` allows an explicitly assigned file. Keep the asset identifiers, STIG and finding IDs, and status fields when exporting. [DISA STIG Viewer and checklist tools](https://www.cyber.mil/stigs/srg-stig-tools)
 
-A finding runs in checklist mode when its status is Open and its switch is true or its ID is in `stig_ckl_approved_ids`. Approval still requires the control's site inputs and prerequisites. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The preview reports selected IDs, open IDs held for review, and open IDs outside this playbook. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
+Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The preview reports the selection mode, selected IDs, and open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
 
 ## Choose controls and activate changes
 

@@ -86,7 +86,8 @@
         msg: >-
           {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
           'Enabled but not processed (check tags or prerequisites)' if item.value
-          else 'Outside checklist selection or held for review' if stig_ckl_result is defined
+          else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
+          else 'Outside Open checklist selection' if stig_ckl_result is defined
           else 'Skipped by switch') }}
       loop: "{{ stig_run_enabled | dict2items }}"
       loop_control:

@@ -4,6 +4,7 @@
 # Existing inventory: ansible-playbook -i INVENTORY rhel8-stig-standalone-readable.yml --limit TARGET --check
 # Inline IP: ansible-playbook -i 'TARGET_IP,' rhel8-stig-standalone-readable.yml --check
 # Add -e stig_ckl_file=/path/to/host.ckl to select Open findings for one host.
+# Checklist mode automatically enables all supported Open findings by default.
 # Requires an Ansible controller with Python and a target Python supported by your ansible-core.
 # The tasks and handlers are standard YAML. Review the Python helpers at the end.
 # Ansible stages the helpers temporarily on the controller and removes them after the last target.
@@ -18,7 +19,7 @@
   any_errors_fatal: true
 
   vars:
-    # Change these switches to true or false for each run. Review the prerequisites before enabling a finding.
+    # Default switches for runs without a checklist. Review the prerequisites before enabling a finding.
     stig_enabled:
       V-230224: false  # Encryption review only
       V-244541: false  # PAM password-auth null passwords
@@ -85,9 +86,11 @@
 
     # Optional STIG Viewer checklist selection. File paths refer to the controller.
     # Set one path for one target, or map each target IP or inventory name to its file.
-    # Open findings with false switches require explicit approval by ID.
+    # Checklist mode automatically enables every supported Open finding.
+    # Set auto-enable to false to use the switches and approved IDs as an allowlist.
     stig_ckl_file: ""
     stig_ckl_files: {}
+    stig_ckl_auto_enable_open: true
     stig_ckl_approved_ids: []
     stig_ckl_allow_unidentified: false
 
@@ -628,7 +631,8 @@
         msg: >-
           {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
           'Enabled but not processed (check tags or prerequisites)' if item.value
-          else 'Outside checklist selection or held for review' if stig_ckl_result is defined
+          else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
+          else 'Outside Open checklist selection' if stig_ckl_result is defined
           else 'Skipped by switch') }}
       loop: "{{ stig_run_enabled | dict2items }}"
       loop_control:
@@ -3451,7 +3455,8 @@
                 single = options["single_file"]
                 files = options["files"]
                 configured = options["configured"]
-                approved = set(options["approved"])
+                auto_enable = options["auto_enable_open"]
+                approved = set() if auto_enable else set(options["approved"])
                 if not isinstance(targets, dict) or not targets:
                     raise ValueError("Checklist selection requires at least one inventory target.")
                 if single and (files or len(targets) != 1):
@@ -3475,8 +3480,11 @@
                         check_asset(asset, label, endpoint, options["allow_unidentified"])
                         opened = {ident for ident, state in rows.items() if state == "open"}
                         matched = opened & configured.keys()
-                        selected = {ident for ident in matched if configured[ident] or ident in approved}
+                        selected = matched if auto_enable else {
+                            ident for ident in matched if configured[ident] or ident in approved
+                        }
                         result[label] = {
+                            "selection_mode": "all_supported_open" if auto_enable else "configured_switches_and_approvals",
                             "enabled": {ident: ident in selected for ident in configured},
                             "selected": sorted(selected),
                             "held_for_review": sorted(matched - selected),
@@ -4362,8 +4370,12 @@
         that:
           - stig_ckl_file is string
           - stig_ckl_files is mapping
-          - stig_ckl_approved_ids is sequence and stig_ckl_approved_ids is not string and stig_ckl_approved_ids is not mapping
-          - stig_ckl_approved_ids | reject('string') | list | length == 0
+          - stig_ckl_auto_enable_open is boolean
+          - >-
+            stig_ckl_auto_enable_open or
+            (stig_ckl_approved_ids is sequence and stig_ckl_approved_ids is not string and
+             stig_ckl_approved_ids is not mapping)
+          - stig_ckl_auto_enable_open or (stig_ckl_approved_ids | reject('string') | list | length == 0)
           - stig_ckl_allow_unidentified is boolean
           - stig_ckl_files | dict2items | map(attribute='value') | reject('string') | list | length == 0
         fail_msg: Use a single checklist path or a target-to-checklist map, a list of V-numbers, and boolean flags.
@@ -4405,6 +4417,7 @@
               files: "{{ stig_ckl_files }}"
               configured: "{{ stig_enabled }}"
               approved: "{{ stig_ckl_approved_ids }}"
+              auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
               allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
       rescue:
         - name: Remove the standalone role when checklist preflight fails
@@ -4446,6 +4459,7 @@
         - name: Report findings selected and held for review
           ansible.builtin.debug:
             msg:
+              checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
               selected_open_findings: "{{ stig_ckl_result.selected }}"
               open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
               open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"

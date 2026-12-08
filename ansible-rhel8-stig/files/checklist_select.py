@@ -146,7 +146,8 @@ def select(options):
     single = options["single_file"]
     files = options["files"]
     configured = options["configured"]
-    approved = set(options["approved"])
+    auto_enable = options["auto_enable_open"]
+    approved = set() if auto_enable else set(options["approved"])
     if not isinstance(targets, dict) or not targets:
         raise ValueError("Checklist selection requires at least one inventory target.")
     if single and (files or len(targets) != 1):
@@ -170,8 +171,11 @@ def select(options):
             check_asset(asset, label, endpoint, options["allow_unidentified"])
             opened = {ident for ident, state in rows.items() if state == "open"}
             matched = opened & configured.keys()
-            selected = {ident for ident in matched if configured[ident] or ident in approved}
+            selected = matched if auto_enable else {
+                ident for ident in matched if configured[ident] or ident in approved
+            }
             result[label] = {
+                "selection_mode": "all_supported_open" if auto_enable else "configured_switches_and_approvals",
                 "enabled": {ident: ident in selected for ident in configured},
                 "selected": sorted(selected),
                 "held_for_review": sorted(matched - selected),
