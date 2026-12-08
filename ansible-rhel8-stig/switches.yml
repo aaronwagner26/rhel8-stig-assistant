@@ -76,6 +76,9 @@ stig_ckl_approved_ids: []
 stig_ckl_allow_unidentified: false
 
 stig_backup: true
+# Ask once after an interactive run if any targets have pending activation.
+stig_prompt_reboot: true
+# Set true only for a run where reboots are already approved.
 stig_allow_reboot: false
 stig_reboot_timeout: 900
 

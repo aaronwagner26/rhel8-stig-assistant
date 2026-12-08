@@ -101,28 +101,99 @@
     - name: Show pending reboot
       ansible.builtin.debug:
         msg: >-
-          A reboot is pending for changes or staged configuration. Automatic reboot is
-          {{ 'enabled for this run' if stig_allow_reboot | bool else 'disabled' }}.
+          A reboot is pending for changes or staged configuration.
+          {{ 'Check mode previews the pending reboot.' if ansible_check_mode
+             else 'Reboot decisions are handled after remediation finishes.' }}
       when: stig_reboot_required | bool
       tags: [always]
 
-    - name: Reboot the target and wait for it to return
-      ansible.builtin.reboot:
-        reboot_timeout: "{{ stig_reboot_timeout }}"
-        test_command: /usr/bin/true
-        msg: Reboot initiated by the RHEL 8 STIG remediation playbook
+    - name: Queue the target for the end-of-run reboot decision
+      when: stig_reboot_required | bool and not ansible_check_mode
+      tags: [always]
+      block:
+        - name: Record the pending boot and reboot settings
+          ansible.builtin.set_fact:
+            _stig_reboot_queued: true
+            _stig_reboot_allow_automatic: "{{ stig_allow_reboot | bool }}"
+            _stig_reboot_prompt_requested: "{{ stig_prompt_reboot | bool }}"
+            _stig_reboot_host_timeout: "{{ stig_reboot_timeout }}"
+            _stig_reboot_pending_boot_id: "{{ stig_current_boot.content | b64decode | trim }}"
+
+        - name: Add the current host to the pending-reboot group
+          ansible.builtin.group_by:
+            key: _rhel8_stig_pending_reboots
+          changed_when: false
+
+- name: Confirm pending host reboots
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  gather_facts: false
+  become: false
+  vars:
+    _stig_reboot_prompt_targets: >-
+      {{ ansible_play_hosts_all | map('extract', hostvars)
+         | selectattr('_stig_reboot_queued', 'defined')
+         | selectattr('_stig_reboot_queued', 'equalto', true)
+         | rejectattr('_stig_reboot_allow_automatic', 'equalto', true)
+         | selectattr('_stig_reboot_prompt_requested', 'equalto', true)
+         | map(attribute='inventory_hostname') | list }}
+  tasks:
+    - name: Ask once whether to reboot the hosts that need it
+      ansible.builtin.pause:
+        prompt: >-
+          Remediation has finished. Reboot these hosts one at a time now?
+          {{ _stig_reboot_prompt_targets | join(', ') }}. Type yes to reboot or press Enter to defer
+      run_once: true
+      register: _stig_reboot_response
+      when: not ansible_check_mode and (_stig_reboot_prompt_targets | length > 0)
+      tags: [always]
+
+    - name: Record which pending reboots are approved
+      ansible.builtin.set_fact:
+        _stig_reboot_confirmed: >-
+          {{ _stig_reboot_allow_automatic | bool or
+             (_stig_reboot_prompt_requested | bool and
+              (_stig_reboot_response.user_input | default('') | trim | lower) == 'yes') }}
       when:
-        - stig_allow_reboot | bool
-        - stig_reboot_required | bool
+        - _stig_reboot_queued | default(false) | bool
         - not ansible_check_mode
       tags: [always]
 
-    - name: Remove the staging marker after a successful reboot
-      ansible.builtin.file:
-        path: /var/lib/rhel8-stig/reboot-pending
-        state: absent
+    - name: Report reboots left pending
+      ansible.builtin.debug:
+        msg: Reboot deferred. The pending reboot will be detected again on the next run.
       when:
-        - stig_allow_reboot | bool
-        - stig_reboot_required | bool
+        - _stig_reboot_queued | default(false) | bool
+        - not (_stig_reboot_confirmed | default(false) | bool)
         - not ansible_check_mode
       tags: [always]
+
+- name: Reboot approved hosts one at a time
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Activate approved pending changes
+      when:
+        - _stig_reboot_queued | default(false) | bool
+        - _stig_reboot_confirmed | default(false) | bool
+        - not ansible_check_mode
+      tags: [always]
+      block:
+        - name: Check whether the host already rebooted
+          ansible.builtin.slurp:
+            src: /proc/sys/kernel/random/boot_id
+          register: _stig_reboot_current_boot
+
+        - name: Reboot the target and wait for it to return
+          ansible.builtin.reboot:
+            reboot_timeout: "{{ _stig_reboot_host_timeout }}"
+            test_command: /usr/bin/true
+            msg: Reboot initiated by the RHEL 8 STIG remediation playbook
+          when: (_stig_reboot_current_boot.content | b64decode | trim) == _stig_reboot_pending_boot_id
+
+        - name: Clear the staging marker after the host has rebooted
+          ansible.builtin.file:
+            path: /var/lib/rhel8-stig/reboot-pending
+            state: absent
