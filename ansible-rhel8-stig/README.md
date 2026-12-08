@@ -25,7 +25,20 @@ ansible-playbook -i '192.0.2.10,' rhel8-stig-standalone-readable.yml \
   -e 'stig_ckl_file=/secure/checklists/pilot.ckl' --check
 ```
 
-For a fleet, pass a private extra-vars file with one checklist per inventory name or connection IP. You can reuse the map with `--limit` to select a subset.
+### Match a folder to the inventory
+
+Put the checklists in a directory on the Ansible controller and pass `stig_ckl_dir`. This example targets two inline inventory IPs. An inventory file or `--limit` works the same way.
+
+```bash
+ansible-playbook -i '192.0.2.10,192.0.2.11,' rhel8-stig-standalone-readable.yml \
+  -e 'stig_ckl_dir=/secure/checklists' --check
+```
+
+The selector reads top-level `.ckl` and `.cklb` files. It prefers a matching asset IP and can match an asset hostname or FQDN against an inventory name or endpoint. Conflicting known IPs prevent a hostname match. Checklists for hosts outside the target list are ignored. Inventory hosts without a matching RHEL 8 checklist are skipped before any remote connection. The run stops before remediation if more than one checklist ties for a host or a checklist matches multiple hosts equally well. Use `stig_ckl_files` to choose a specific file when needed. The folder summary reports malformed files whose asset cannot be matched. Review that summary if fewer hosts matched than expected.
+
+### Assign checklists explicitly
+
+For a fleet that needs explicit assignments, pass a private extra-vars file with one checklist per inventory name or connection IP. You can reuse the map with `--limit` to select a subset.
 
 ```yaml
 stig_ckl_files:
@@ -33,7 +46,7 @@ stig_ckl_files:
   '192.0.2.11': /secure/checklists/host-11.cklb
 ```
 
-Pass it with `-e @checklist-selection.yml`. Each targeted host needs one matching checklist in checklist mode. Relative checklist paths are resolved from the playbook's directory on the controller. The play validates every targeted file before starting remediation. It compares IPs when both sides have them. Otherwise it compares inventory and checklist names. It rejects IP mismatches, conflicting statuses, and missing mappings. For an intentionally anonymous export with all asset identifiers blank, `stig_ckl_allow_unidentified: true` allows an explicitly assigned file. Keep the asset identifiers, STIG and finding IDs, and status fields when exporting. [DISA STIG Viewer and checklist tools](https://www.cyber.mil/stigs/srg-stig-tools)
+Pass it with `-e @checklist-selection.yml`. With an explicit map, every targeted host needs an assigned checklist. Choose one of `stig_ckl_file`, `stig_ckl_files`, or `stig_ckl_dir` per run. Relative paths are resolved from the playbook's directory on the controller. The play validates each matched checklist before starting remediation. For an intentionally anonymous export with all asset identifiers blank, `stig_ckl_allow_unidentified: true` allows an explicitly assigned file. Keep the asset identifiers, STIG and finding IDs, and status fields when exporting. [DISA STIG Viewer and checklist tools](https://www.cyber.mil/stigs/srg-stig-tools)
 
 Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The preview reports the selection mode, selected IDs, and open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
 

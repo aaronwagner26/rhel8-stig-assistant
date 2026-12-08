@@ -4,6 +4,10 @@
     that:
       - stig_ckl_file is string
       - stig_ckl_files is mapping
+      - stig_ckl_dir is string
+      - stig_ckl_dir | length == 0 or (stig_ckl_file | length == 0 and stig_ckl_files | length == 0)
+      - stig_enabled is mapping
+      - stig_enabled | dict2items | map(attribute='value') | reject('boolean') | list | length == 0
       - stig_ckl_auto_enable_open is boolean
       - >-
         stig_ckl_auto_enable_open or
@@ -12,14 +16,19 @@
       - stig_ckl_auto_enable_open or (stig_ckl_approved_ids | reject('string') | list | length == 0)
       - stig_ckl_allow_unidentified is boolean
       - stig_ckl_files | dict2items | map(attribute='value') | reject('string') | list | length == 0
-    fail_msg: Use a single checklist path or a target-to-checklist map, a list of V-numbers, and boolean flags.
+    fail_msg: Use one checklist input mode, a list of V-numbers, and unquoted boolean flags.
     quiet: true
+  tags: [always]
+
+- name: Determine whether this run uses checklists
+  ansible.builtin.set_fact:
+    _stig_ckl_requested: "{{ stig_ckl_file | length > 0 or stig_ckl_files | length > 0 or stig_ckl_dir | length > 0 }}"
   tags: [always]
 
 - name: Resolve checklist selections before the first host is changed
   when:
     - inventory_hostname == ansible_play_hosts_all[0]
-    - stig_ckl_file | length > 0 or stig_ckl_files | length > 0
+    - _stig_ckl_requested
   tags: [always]
   block:
     - name: Identify the endpoints of all targeted inventory hosts
@@ -49,6 +58,7 @@
           targets: "{{ _stig_ckl_endpoints }}"
           single_file: "{{ stig_ckl_file }}"
           files: "{{ stig_ckl_files }}"
+          folder: "{{ stig_ckl_dir }}"
           configured: "{{ stig_enabled }}"
           approved: "{{ stig_ckl_approved_ids }}"
           auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
@@ -75,16 +85,49 @@
 - name: Set the effective finding switches for this host
   ansible.builtin.set_fact:
     stig_run_enabled: "{{ stig_enabled }}"
-  when: stig_ckl_file | length == 0 and stig_ckl_files | length == 0
+  when: not _stig_ckl_requested
   tags: [always]
 
 - name: Apply this target's checklist selection
-  when: stig_ckl_file | length > 0 or stig_ckl_files | length > 0
+  when: _stig_ckl_requested
   tags: [always]
   block:
     - name: Read the computed selection for this inventory host
       ansible.builtin.set_fact:
         stig_ckl_result: "{{ (hostvars[ansible_play_hosts_all[0]]._stig_ckl_selection.stdout | from_json)[inventory_hostname] }}"
+
+    - name: Report the checklist folder summary
+      ansible.builtin.debug:
+        var: stig_ckl_result.folder_summary
+      when:
+        - inventory_hostname == ansible_play_hosts_all[0]
+        - stig_ckl_result.folder_summary is defined
+
+    - name: Skip targets without a matching RHEL 8 checklist
+      when: not (stig_ckl_result.matched | default(true) | bool)
+      block:
+        - name: Explain why this host is skipped
+          ansible.builtin.debug:
+            msg: No matching RHEL 8 checklist was found in the supplied folder. Skipping this inventory host.
+
+        - name: Remove the staged standalone role when the final target is unmatched
+          ansible.builtin.file:
+            path: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          changed_when: false
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+            ansible_become: false
+          when:
+            - inventory_hostname == ansible_play_hosts_all[-1]
+            - hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout is defined
+
+        - name: End this host before connecting to it
+          ansible.builtin.meta: end_host
 
     - name: Set the effective finding switches from the checklist
       ansible.builtin.set_fact:
@@ -115,6 +158,7 @@
   ansible.builtin.debug:
     msg:
       checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
+      checklist_file: "{{ stig_ckl_result.checklist_file | default('Explicit checklist assignment') }}"
       selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
       open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
       open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"

@@ -2,7 +2,7 @@
 - name: Remediate selected RHEL 8 STIG findings
   hosts: rhel8
   become: true
-  gather_facts: true
+  gather_facts: false
   serial: 1
   any_errors_fatal: true
 
@@ -10,14 +10,21 @@
     - switches.yml
 
   pre_tasks:
+    - name: Select open findings from the supplied checklists
+      ansible.builtin.import_tasks: tasks/checklist.yml
+      tags: [always]
+
+    - name: Gather facts for this target
+      ansible.builtin.gather_facts:
+      tags: [always]
+
     - name: Require RHEL 8 and systemd
       ansible.builtin.assert:
         that:
           - ansible_facts.distribution == 'RedHat'
           - ansible_facts.distribution_major_version == '8'
           - ansible_facts.service_mgr == 'systemd'
-          - stig_enabled | dict2items | map(attribute='value') | reject('boolean') | list | length == 0
-        fail_msg: Use a systemd-based RHEL 8 host and unquoted true or false for every finding.
+        fail_msg: Use a systemd-based RHEL 8 host.
         quiet: true
       tags: [always]
 
@@ -25,10 +32,6 @@
       ansible.builtin.set_fact:
         stig_status: {}
         stig_reboot_required: false
-      tags: [always]
-
-    - name: Select open findings from the supplied checklists
-      ansible.builtin.import_tasks: tasks/checklist.yml
       tags: [always]
 
   tasks:

@@ -65,11 +65,12 @@ stig_enabled:
   V-230499: false  # Block IEEE 1394 FireWire
 
 # Optional STIG Viewer checklist selection. File paths refer to the controller.
-# Set one path for one target, or map each target IP or inventory name to its file.
+# Set one path, map each target to its file, or scan a checklist directory.
 # Checklist mode automatically enables every supported Open finding.
 # Set auto-enable to false to use the switches and approved IDs as an allowlist.
 stig_ckl_file: ""
 stig_ckl_files: {}
+stig_ckl_dir: ""
 stig_ckl_auto_enable_open: true
 stig_ckl_approved_ids: []
 stig_ckl_allow_unidentified: false
