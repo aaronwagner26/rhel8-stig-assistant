@@ -37,6 +37,12 @@ Pass it with `-e @checklist-selection.yml`. Each targeted host needs one matchin
 
 Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The preview reports the selection mode, selected IDs, and open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
 
+## Skip network work or one finding
+
+Append `--skip-tags network` to your existing command to skip the network group, including SSH server and client policy, crypto policy, time, DNS, firewall, forwarding, and the six protocol or module controls. If your runner exposes extra vars, set `stig_skip_network: true` or pass `-e '{"stig_skip_network":true}'` for the same exclusion. Checklist mode reports excluded Open findings under `open_findings_skipped_by_run_options`. The SSH private host-key permission check is a storage task. To skip it as well, use `--skip-tags network,V-230287`.
+
+To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over checklist selection. Leave the `always` tag available for initialization and checklist processing. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
+
 ## Choose controls and activate changes
 
 For a run without a checklist, edit the `stig_enabled` booleans in [switches.yml](switches.yml) or at the top of the standalone playbook. Review the inputs immediately below the switches and in the findings list. A false switch skips the control on that run. Undoing an earlier change requires restoring its configuration. Use separate limited runs for hosts with different approved values. The play-level variables take precedence over ordinary inventory variables for switches and site inputs. To supply a separate complete configuration file, pass `-e @site-switches.yml` with the same map and variable names.

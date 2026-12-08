@@ -117,6 +117,28 @@ stig_dns_nm_connection_uuid: ""
 stig_dns_static_resolv_conf: false
 stig_dns_cloud_ha_exception: false
 stig_loaded_module_block_reviewed: false
+# Skip all network tasks even when the checklist marks them Open.
+stig_skip_network: false
+
+# Finding IDs handled by the network task group.
+_stig_network_ids:
+  - V-230251
+  - V-230252
+  - V-272482
+  - V-272483
+  - V-288829
+  - V-244528
+  - V-230484
+  - V-230504
+  - V-244544
+  - V-250317
+  - V-230316
+  - V-230494
+  - V-230495
+  - V-230496
+  - V-230497
+  - V-230498
+  - V-230499
 
 # Authentication
 stig_sssd_smartcard_ready: false

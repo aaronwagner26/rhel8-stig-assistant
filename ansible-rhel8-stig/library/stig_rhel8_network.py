@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import traceback
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.parsing.convert_bool import boolean
@@ -45,6 +46,21 @@ BLOCKED_MODULES = {
 
 class ReviewRequired(Exception):
     pass
+
+
+class NetworkModule(AnsibleModule):
+    remediation = None
+
+    def fail_json(self, msg, **details):
+        current = self.remediation
+        if current and current.active_rules:
+            msg = "{} — {}".format(", ".join(current.active_rules), msg)
+            details.setdefault("failed_rules", list(current.active_rules))
+            details.setdefault("status", dict(current.status))
+            details.setdefault("backups", list(current.backups))
+            details.setdefault("changed", current.changed)
+            details.setdefault("reboot_required", current.reboot)
+        super().fail_json(msg=msg, **details)
 
 
 def read(path):
@@ -100,6 +116,8 @@ def resolver_config(content, approved):
 class Network:
     def __init__(self, module):
         self.module = module
+        self.module.remediation = self
+        self.active_rules = ()
         self.status = {}
         self.backups = []
         self.changed = False
@@ -127,16 +145,15 @@ class Network:
         return self.command(["/usr/bin/systemctl", "is-active", unit], check=False).stdout.strip()
 
     def atomic_write(self, path, content):
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", errors="surrogateescape", newline="",
-            delete=False, dir=os.path.dirname(path), prefix=".stig-",
-        ) as stream:
-            temp_path = stream.name
-            stream.write(content)
+        # mkstemp plus fdopen supports the native RHEL 8 Python 3.6 runtime.
+        descriptor, temp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".stig-")
         try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+                stream.write(content)
             if not os.path.exists(path):
                 os.chmod(temp_path, 0o644)
-            self.module.atomic_move(temp_path, path, keep_dest_attrs=True)
+            # Ansible core versions without keep_dest_attrs already preserve the existing attributes.
+            self.module.atomic_move(temp_path, path)
         finally:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
@@ -161,20 +178,31 @@ class Network:
             if activate:
                 activated = True
                 activate()
-        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-            for path in reversed(written):
-                if originals[path] is None:
-                    os.unlink(path)
-                else:
-                    self.atomic_write(path, originals[path])
+        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
+            try:
+                for path in reversed(written):
+                    if originals[path] is None:
+                        os.unlink(path)
+                    else:
+                        self.atomic_write(path, originals[path])
+            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                self.rollback_failure("Network configuration could not be fully restored", initial, recovery)
             if activated and (recover or activate):
                 try:
                     (recover or activate)()
-                except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                    self.module.fail_json(msg="Network configuration was restored but runtime recovery failed", backups=self.backups)
+                except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                    self.rollback_failure("Network configuration was restored but runtime recovery failed", initial, recovery)
             raise
         self.changed = self.changed or bool(written)
         return bool(written)
+
+    def rollback_failure(self, explanation, initial, recovery):
+        self.module.fail_json(
+            msg="{}: {}".format(explanation, recovery),
+            initial_error=str(initial),
+            exception=traceback.format_exc(),
+            changed=True,
+        )
 
     def run(self):
         enabled = self.module.params["enabled"]
@@ -197,10 +225,15 @@ class Network:
                 self.record([rule], lambda: self.disable_module(module))
 
     def record(self, rules, operation):
+        self.active_rules = tuple(rules)
         try:
             result = operation()
         except (ReviewRequired, ValueError, OSError, subprocess.SubprocessError) as error:
             result = "Review required. {}".format(error)
+        except Exception as error:
+            self.module.fail_json(msg=str(error) or type(error).__name__, exception=traceback.format_exc())
+        finally:
+            self.active_rules = ()
         if isinstance(result, dict):
             self.status.update(result)
         else:
@@ -300,7 +333,7 @@ class Network:
                     "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
                     "integrity, RHEL errata, and site-specific SSH overrides."
                 )
-        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
             try:
                 self.command([update, "--set", current])
                 for path, (symbolic, previous) in saved.items():
@@ -323,8 +356,8 @@ class Network:
                                 self.atomic_write(path, previous)
                         else:
                             self.atomic_write(path, previous)
-            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                self.module.fail_json(msg="Could not restore the previous crypto policy after validation failure", backups=self.backups)
+            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                self.rollback_failure("Could not restore the previous crypto policy after validation failure", initial, recovery)
             raise
         self.changed = True
         self.reboot = True
@@ -839,11 +872,11 @@ class Network:
             for key, expected in desired.items():
                 if read_property(key) != expected:
                     raise ReviewRequired("NetworkManager did not retain the approved " + key + " settings.")
-        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
             try:
                 modify(prior)
-            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                self.module.fail_json(msg="Could not restore the NetworkManager profile DNS settings", backups=self.backups)
+            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                self.rollback_failure("Could not restore the NetworkManager profile DNS settings", initial, recovery)
             raise
         self.changed = True
         return "Approved DNS servers saved in the NetworkManager profile. Reactivate it in a maintenance window and verify resolution."
@@ -879,15 +912,18 @@ class Network:
 
     def module_images(self, name):
         if self.initramfs_contents is None:
-            self.initramfs_contents = {}
             reader = shutil.which("lsinitrd")
             images = sorted(path for path in glob.glob("/boot/initramfs-*.img") if not path.endswith("kdump.img"))
+            self.initramfs_contents = dict.fromkeys(images)
             for image in images:
                 if not reader or not os.path.isfile(image):
-                    self.initramfs_contents[image] = None
                     continue
-                result = self.command([reader, image], check=False)
-                self.initramfs_contents[image] = result.stdout if result.returncode == 0 else None
+                try:
+                    result = self.command([reader, image], check=False)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if result.returncode == 0:
+                    self.initramfs_contents[image] = result.stdout
         if not any(not os.path.basename(file).startswith("initramfs-0-rescue-") for file in self.initramfs_contents):
             return "The normal boot initramfs layout was not found. Verify the boot images before rebooting."
         pattern = re.escape(name.replace("-", "_")).replace("_", "[-_]")
@@ -991,7 +1027,7 @@ class Network:
 
 
 def main():
-    module = AnsibleModule(
+    module = NetworkModule(
         argument_spec={
             "enabled": {"type": "dict", "required": True},
             "backup": {"type": "bool", "default": True},

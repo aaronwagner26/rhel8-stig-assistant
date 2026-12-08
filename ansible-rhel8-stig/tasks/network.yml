@@ -14,15 +14,9 @@
     loaded_module_block_reviewed: "{{ stig_loaded_module_block_reviewed | default(false) | bool }}"
   register: stig_network_result
   when: >-
-    stig_run_enabled['V-230251'] | bool or stig_run_enabled['V-230252'] | bool or
-    stig_run_enabled['V-272482'] | bool or stig_run_enabled['V-272483'] | bool or
-    stig_run_enabled['V-288829'] | bool or stig_run_enabled['V-244528'] | bool or
-    stig_run_enabled['V-230484'] | bool or stig_run_enabled['V-230504'] | bool or
-    stig_run_enabled['V-244544'] | bool or stig_run_enabled['V-250317'] | bool or
-    stig_run_enabled['V-230316'] | bool or
-    stig_run_enabled['V-230494'] | bool or stig_run_enabled['V-230495'] | bool or
-    stig_run_enabled['V-230496'] | bool or stig_run_enabled['V-230497'] | bool or
-    stig_run_enabled['V-230498'] | bool or stig_run_enabled['V-230499'] | bool
+    stig_run_enabled | dict2items | selectattr('key', 'in', _stig_network_ids) |
+    selectattr('value', 'equalto', true) | list | length > 0
+  tags: [network]
 
 - name: Record network findings and crypto activation state
   ansible.builtin.set_fact:
@@ -30,8 +24,10 @@
     stig_reboot_required: >-
       {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
   when: stig_network_result.status is defined
+  tags: [network]
 
 - name: Report network configuration backups
   ansible.builtin.debug:
     var: stig_network_result.backups
   when: (stig_network_result.backups | default([]) | length) > 0
+  tags: [network]

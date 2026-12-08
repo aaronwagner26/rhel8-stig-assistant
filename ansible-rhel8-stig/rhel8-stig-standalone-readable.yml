@@ -137,6 +137,28 @@
     stig_dns_static_resolv_conf: false
     stig_dns_cloud_ha_exception: false
     stig_loaded_module_block_reviewed: false
+    # Skip all network tasks even when the checklist marks them Open.
+    stig_skip_network: false
+
+    # Finding IDs handled by the network task group.
+    _stig_network_ids:
+      - V-230251
+      - V-230252
+      - V-272482
+      - V-272483
+      - V-288829
+      - V-244528
+      - V-230484
+      - V-230504
+      - V-244544
+      - V-250317
+      - V-230316
+      - V-230494
+      - V-230495
+      - V-230496
+      - V-230497
+      - V-230498
+      - V-230499
 
     # Authentication
     stig_sssd_smartcard_ready: false
@@ -372,15 +394,9 @@
             loaded_module_block_reviewed: "{{ stig_loaded_module_block_reviewed | default(false) | bool }}"
           register: stig_network_result
           when: >-
-            stig_run_enabled['V-230251'] | bool or stig_run_enabled['V-230252'] | bool or
-            stig_run_enabled['V-272482'] | bool or stig_run_enabled['V-272483'] | bool or
-            stig_run_enabled['V-288829'] | bool or stig_run_enabled['V-244528'] | bool or
-            stig_run_enabled['V-230484'] | bool or stig_run_enabled['V-230504'] | bool or
-            stig_run_enabled['V-244544'] | bool or stig_run_enabled['V-250317'] | bool or
-            stig_run_enabled['V-230316'] | bool or
-            stig_run_enabled['V-230494'] | bool or stig_run_enabled['V-230495'] | bool or
-            stig_run_enabled['V-230496'] | bool or stig_run_enabled['V-230497'] | bool or
-            stig_run_enabled['V-230498'] | bool or stig_run_enabled['V-230499'] | bool
+            stig_run_enabled | dict2items | selectattr('key', 'in', _stig_network_ids) |
+            selectattr('value', 'equalto', true) | list | length > 0
+          tags: [network]
 
         - name: Record network findings and crypto activation state
           ansible.builtin.set_fact:
@@ -388,11 +404,13 @@
             stig_reboot_required: >-
               {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
           when: stig_network_result.status is defined
+          tags: [network]
 
         - name: Report network configuration backups
           ansible.builtin.debug:
             var: stig_network_result.backups
           when: (stig_network_result.backups | default([]) | length) > 0
+          tags: [network]
 
     - name: Apply selected application allowlisting controls
       tags: [fapolicyd]
@@ -631,6 +649,7 @@
         msg: >-
           {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
           'Enabled but not processed (check tags or prerequisites)' if item.value
+          else 'Skipped by run options' if item.key in stig_skipped_by_operator
           else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
           else 'Outside Open checklist selection' if stig_ckl_result is defined
           else 'Skipped by switch') }}
@@ -1191,6 +1210,7 @@
             import stat
             import subprocess
             import tempfile
+            import traceback
 
             from ansible.module_utils.basic import AnsibleModule
             from ansible.module_utils.parsing.convert_bool import boolean
@@ -1224,6 +1244,21 @@
 
             class ReviewRequired(Exception):
                 pass
+
+
+            class NetworkModule(AnsibleModule):
+                remediation = None
+
+                def fail_json(self, msg, **details):
+                    current = self.remediation
+                    if current and current.active_rules:
+                        msg = "{} — {}".format(", ".join(current.active_rules), msg)
+                        details.setdefault("failed_rules", list(current.active_rules))
+                        details.setdefault("status", dict(current.status))
+                        details.setdefault("backups", list(current.backups))
+                        details.setdefault("changed", current.changed)
+                        details.setdefault("reboot_required", current.reboot)
+                    super().fail_json(msg=msg, **details)
 
 
             def read(path):
@@ -1279,6 +1314,8 @@
             class Network:
                 def __init__(self, module):
                     self.module = module
+                    self.module.remediation = self
+                    self.active_rules = ()
                     self.status = {}
                     self.backups = []
                     self.changed = False
@@ -1306,16 +1343,15 @@
                     return self.command(["/usr/bin/systemctl", "is-active", unit], check=False).stdout.strip()
 
                 def atomic_write(self, path, content):
-                    with tempfile.NamedTemporaryFile(
-                        mode="w", encoding="utf-8", errors="surrogateescape", newline="",
-                        delete=False, dir=os.path.dirname(path), prefix=".stig-",
-                    ) as stream:
-                        temp_path = stream.name
-                        stream.write(content)
+                    # mkstemp plus fdopen supports the native RHEL 8 Python 3.6 runtime.
+                    descriptor, temp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".stig-")
                     try:
+                        with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape", newline="") as stream:
+                            stream.write(content)
                         if not os.path.exists(path):
                             os.chmod(temp_path, 0o644)
-                        self.module.atomic_move(temp_path, path, keep_dest_attrs=True)
+                        # Ansible core versions without keep_dest_attrs already preserve the existing attributes.
+                        self.module.atomic_move(temp_path, path)
                     finally:
                         if os.path.exists(temp_path):
                             os.unlink(temp_path)
@@ -1340,20 +1376,31 @@
                         if activate:
                             activated = True
                             activate()
-                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                        for path in reversed(written):
-                            if originals[path] is None:
-                                os.unlink(path)
-                            else:
-                                self.atomic_write(path, originals[path])
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
+                        try:
+                            for path in reversed(written):
+                                if originals[path] is None:
+                                    os.unlink(path)
+                                else:
+                                    self.atomic_write(path, originals[path])
+                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                            self.rollback_failure("Network configuration could not be fully restored", initial, recovery)
                         if activated and (recover or activate):
                             try:
                                 (recover or activate)()
-                            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                                self.module.fail_json(msg="Network configuration was restored but runtime recovery failed", backups=self.backups)
+                            except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                                self.rollback_failure("Network configuration was restored but runtime recovery failed", initial, recovery)
                         raise
                     self.changed = self.changed or bool(written)
                     return bool(written)
+
+                def rollback_failure(self, explanation, initial, recovery):
+                    self.module.fail_json(
+                        msg="{}: {}".format(explanation, recovery),
+                        initial_error=str(initial),
+                        exception=traceback.format_exc(),
+                        changed=True,
+                    )
 
                 def run(self):
                     enabled = self.module.params["enabled"]
@@ -1376,10 +1423,15 @@
                             self.record([rule], lambda: self.disable_module(module))
 
                 def record(self, rules, operation):
+                    self.active_rules = tuple(rules)
                     try:
                         result = operation()
                     except (ReviewRequired, ValueError, OSError, subprocess.SubprocessError) as error:
                         result = "Review required. {}".format(error)
+                    except Exception as error:
+                        self.module.fail_json(msg=str(error) or type(error).__name__, exception=traceback.format_exc())
+                    finally:
+                        self.active_rules = ()
                     if isinstance(result, dict):
                         self.status.update(result)
                     else:
@@ -1479,7 +1531,7 @@
                                 "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
                                 "integrity, RHEL errata, and site-specific SSH overrides."
                             )
-                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
                         try:
                             self.command([update, "--set", current])
                             for path, (symbolic, previous) in saved.items():
@@ -1502,8 +1554,8 @@
                                             self.atomic_write(path, previous)
                                     else:
                                         self.atomic_write(path, previous)
-                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                            self.module.fail_json(msg="Could not restore the previous crypto policy after validation failure", backups=self.backups)
+                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                            self.rollback_failure("Could not restore the previous crypto policy after validation failure", initial, recovery)
                         raise
                     self.changed = True
                     self.reboot = True
@@ -2018,11 +2070,11 @@
                         for key, expected in desired.items():
                             if read_property(key) != expected:
                                 raise ReviewRequired("NetworkManager did not retain the approved " + key + " settings.")
-                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
                         try:
                             modify(prior)
-                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError):
-                            self.module.fail_json(msg="Could not restore the NetworkManager profile DNS settings", backups=self.backups)
+                        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
+                            self.rollback_failure("Could not restore the NetworkManager profile DNS settings", initial, recovery)
                         raise
                     self.changed = True
                     return "Approved DNS servers saved in the NetworkManager profile. Reactivate it in a maintenance window and verify resolution."
@@ -2058,15 +2110,18 @@
 
                 def module_images(self, name):
                     if self.initramfs_contents is None:
-                        self.initramfs_contents = {}
                         reader = shutil.which("lsinitrd")
                         images = sorted(path for path in glob.glob("/boot/initramfs-*.img") if not path.endswith("kdump.img"))
+                        self.initramfs_contents = dict.fromkeys(images)
                         for image in images:
                             if not reader or not os.path.isfile(image):
-                                self.initramfs_contents[image] = None
                                 continue
-                            result = self.command([reader, image], check=False)
-                            self.initramfs_contents[image] = result.stdout if result.returncode == 0 else None
+                            try:
+                                result = self.command([reader, image], check=False)
+                            except (OSError, subprocess.SubprocessError):
+                                continue
+                            if result.returncode == 0:
+                                self.initramfs_contents[image] = result.stdout
                     if not any(not os.path.basename(file).startswith("initramfs-0-rescue-") for file in self.initramfs_contents):
                         return "The normal boot initramfs layout was not found. Verify the boot images before rebooting."
                     pattern = re.escape(name.replace("-", "_")).replace("_", "[-_]")
@@ -2170,7 +2225,7 @@
 
 
             def main():
-                module = AnsibleModule(
+                module = NetworkModule(
                     argument_spec={
                         "enabled": {"type": "dict", "required": True},
                         "backup": {"type": "bool", "default": True},
@@ -4456,11 +4511,34 @@
           ansible.builtin.set_fact:
             stig_run_enabled: "{{ stig_ckl_result.enabled }}"
 
-        - name: Report findings selected and held for review
-          ansible.builtin.debug:
-            msg:
-              checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
-              selected_open_findings: "{{ stig_ckl_result.selected }}"
-              open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
-              open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
-              checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
+    - name: Identify selected findings excluded by the run options
+      ansible.builtin.set_fact:
+        stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
+      vars:
+        _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
+        _stig_excluded_ids: >-
+          {{ (_stig_skip_tags | map('upper') | list) +
+             (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) }}
+        _stig_enabled_ids: >-
+          {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+      tags: [always]
+
+    - name: Apply excluded findings to the effective switches
+      ansible.builtin.set_fact:
+        stig_run_enabled: >-
+          {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
+              zip([false] * (stig_skipped_by_operator | length)))) }}
+      when: stig_skipped_by_operator | length > 0
+      tags: [always]
+
+    - name: Report findings selected and held for review
+      ansible.builtin.debug:
+        msg:
+          checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
+          selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
+          open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
+          open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
+          open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
+          checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
+      when: stig_ckl_result is defined
+      tags: [always]

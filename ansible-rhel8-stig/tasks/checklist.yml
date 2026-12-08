@@ -90,11 +90,34 @@
       ansible.builtin.set_fact:
         stig_run_enabled: "{{ stig_ckl_result.enabled }}"
 
-    - name: Report findings selected and held for review
-      ansible.builtin.debug:
-        msg:
-          checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
-          selected_open_findings: "{{ stig_ckl_result.selected }}"
-          open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
-          open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
-          checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
+- name: Identify selected findings excluded by the run options
+  ansible.builtin.set_fact:
+    stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
+  vars:
+    _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
+    _stig_excluded_ids: >-
+      {{ (_stig_skip_tags | map('upper') | list) +
+         (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) }}
+    _stig_enabled_ids: >-
+      {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+  tags: [always]
+
+- name: Apply excluded findings to the effective switches
+  ansible.builtin.set_fact:
+    stig_run_enabled: >-
+      {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
+          zip([false] * (stig_skipped_by_operator | length)))) }}
+  when: stig_skipped_by_operator | length > 0
+  tags: [always]
+
+- name: Report findings selected and held for review
+  ansible.builtin.debug:
+    msg:
+      checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
+      selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
+      open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
+      open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
+      open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
+      checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
+  when: stig_ckl_result is defined
+  tags: [always]
