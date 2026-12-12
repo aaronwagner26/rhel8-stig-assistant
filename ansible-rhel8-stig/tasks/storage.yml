@@ -23,6 +23,9 @@
       - V-244531
       - V-244532
       - V-230257
+      - V-230306
+      - V-230307
+      - V-230308
     stig_selected_storage_rules: >-
       {{ stig_run_enabled | dict2items | selectattr('key', 'in', stig_storage_rules)
          | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
@@ -36,6 +39,7 @@
               'backup': stig_backup | bool,
               'nodev_mounts': stig_nodev_mounts | default([]),
               'noexec_home_mounts': stig_noexec_home_mounts | default([]),
+              'nfs_mounts': stig_nfs_mounts | default([]),
               'owner_repairs': stig_owner_repairs | default({}),
               'group_repairs': stig_group_repairs | default({}),
               'public_owner_repairs': stig_public_directory_owner_repairs | default({}),

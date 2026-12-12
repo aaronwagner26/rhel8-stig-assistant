@@ -249,6 +249,18 @@
       V-230497: "Disable TIPC"
       V-230498: "Disable cramfs mounts"
       V-230499: "Disable IEEE 1394 FireWire"
+      V-230223: "Use the systemwide FIPS cryptographic policy"
+      V-230234: "Require UEFI GRUB maintenance authentication"
+      V-288830: "Make sshd inherit the systemwide crypto policy"
+      V-230226: "Set the approved graphical logon notice text"
+      V-230306: "Prevent execution on imported NFS filesystems"
+      V-230307: "Ignore special devices on imported NFS filesystems"
+      V-230308: "Ignore setuid and setgid bits on imported NFS filesystems"
+      V-230352: "Lock idle GNOME sessions within 10 minutes"
+      V-230524: "Block unauthorized USB peripherals"
+      V-244525: "Close unresponsive SSH sessions within 10 minutes"
+      V-244553: "Ignore IPv4 ICMP redirects"
+      V-284947: "Enable IPv4 reverse-path filtering on new interfaces"
     # Count completion only for messages that explicitly confirm the playbook's check.
     # Any new or unrecognized message falls into Needs review.
     _stig_completion_patterns:
@@ -278,6 +290,13 @@
       - '(?:iprutils|tuned) is absent\.$'
       - 'Removed the reviewed (?:iprutils|tuned) RPM\.'
       - 'multi-user\.target is the default\. No change needed\.$'
+      - 'Verified the systemwide FIPS policy, required hashes, and minimum RSA key size\.$'
+      - 'Verified the active UEFI GRUB configuration loads a valid PBKDF2 password entry\.$'
+      - 'sshd inherits the existing system-wide crypto policy\. (?:Verified persistent configuration|Restarted and validated sshd)\.$'
+      - 'ClientAliveInterval [0-9]+ and ClientAliveCountMax 1 in persistent sshd configuration\. (?:Verified persistent configuration|Restarted and validated sshd)\.$'
+      - 'Strict IPv4 reverse-path filtering is (?:configured and )?verified for the default setting\.$'
+      - 'IPv4 all\.accept_redirects=0 is verified in persistent configuration and the running kernel\.$'
+      - 'USBGuard is active and enabled with the approved policy\.'
     _stig_completed_result: "{{ '^(?:' ~ (_stig_completion_patterns | join('|')) ~ ')' }}"
     _stig_not_applicable_result: '^(?:Not applicable\b|NSS uses local host resolution and resolv\.conf is empty\.)'
     _stig_planned_result: '^(?:Would |Check mode\. Would |Reviewed EPEL repositories would be disabled\.)'

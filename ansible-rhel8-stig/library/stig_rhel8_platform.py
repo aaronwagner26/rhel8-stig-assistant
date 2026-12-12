@@ -3,11 +3,14 @@
 """Persistent edits for the platform and audit controls in this playbook."""
 
 import glob
+import hashlib
+import hmac
 import ipaddress
 import os
 import re
 import shlex
 import stat
+import subprocess
 import tempfile
 
 from ansible.module_utils.basic import AnsibleModule
@@ -60,6 +63,105 @@ def restore(module, path, old, existed):
         write_without_backup(module, path, old)
     else:
         os.unlink(path)
+
+
+GRUB_USER_DIRS = ("/boot/grub2", "/boot/efi/EFI/redhat")
+GRUB_HASH = re.compile(r"grub\.pbkdf2\.sha512\.([1-9][0-9]*)\.([0-9a-fA-F]+)\.([0-9a-fA-F]{128})")
+
+
+def grub_password_hash(text):
+    assignments = re.findall(r"(?m)^[ \t]*GRUB2_PASSWORD[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$", text)
+    if len(assignments) != 1:
+        return None
+    match = GRUB_HASH.fullmatch(assignments[0])
+    if match and len(match.group(2)) % 2 == 0:
+        return match
+    return None
+
+
+def grub_user_config():
+    # RHEL 8 uses either the unified configuration or a legacy EFI config.
+    allowed = {os.path.join(directory, "grub.cfg") for directory in GRUB_USER_DIRS}
+    active_config = os.path.realpath("/etc/grub2-efi.cfg")
+    if active_config not in allowed or not os.path.isfile(active_config):
+        return None
+    content = read(active_config)
+    if active_config.startswith(GRUB_USER_DIRS[1] + "/") and re.search(
+            r"(?m)^\s*configfile\s+(?:\$prefix|\$\{prefix\})/grub\.cfg\s*$", content):
+        if not re.search(r"(?m)^\s*set\s+prefix=\S*/grub2\s*$", content):
+            return None
+        active_config = os.path.join(GRUB_USER_DIRS[0], "grub.cfg")
+        content = read(active_config, missing=True)
+    if not re.search(r"(?m)^\s*source\s+['\"]?(?:\$prefix|\$\{prefix\})/user\.cfg['\"]?\s*$", content):
+        return None
+    return os.path.join(os.path.dirname(active_config), "user.cfg")
+
+
+def generate_grub_password(tool, directory, password):
+    # The RHEL wrapper uses stty. A private PTY works with non-interactive Ansible and disables echo.
+    import termios
+
+    master, slave = os.openpty()
+    try:
+        settings = termios.tcgetattr(slave)
+        settings[3] &= ~termios.ECHO
+        termios.tcsetattr(slave, termios.TCSANOW, settings)
+        with subprocess.Popen([tool, "-o", directory], stdin=slave, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C")) as process:
+            try:
+                with os.fdopen(os.dup(master), "wb") as terminal:
+                    terminal.write(password + b"\n" + password + b"\n")
+                return process.wait(timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+                process.wait()
+                return 1
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def grub_uefi_password(module, backups):
+    if not os.path.isdir("/sys/firmware/efi"):
+        return False, ("Not applicable to the detected BIOS boot.", False)
+    path = grub_user_config()
+    if not path:
+        return False, ("Review the active UEFI GRUB configuration and confirm it sources user.cfg.", False)
+    if os.path.lexists(path):
+        metadata = os.lstat(path)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != 0:
+            return False, ("Review the linked or non-root-owned GRUB user.cfg before managing it.", False)
+        if stat.S_IMODE(metadata.st_mode) & 0o177:
+            return False, ("Review permissions on GRUB user.cfg before deploying or validating its password.", False)
+        if grub_password_hash(read(path)):
+            return False, ("Verified the active UEFI GRUB configuration loads a valid PBKDF2 password entry.", False)
+    password = module.params["grub_password"]
+    if not module.params["grub_password_reviewed"] or not password:
+        return False, ("Review: approve boot-console recovery and supply the GRUB password through Ansible Vault.", False)
+    password_bytes = password.encode("utf-8")
+    if not password.isprintable() or len(password_bytes) > 4095:
+        return False, ("Review: grub2-setpassword requires a printable password that fits on one terminal line.", False)
+    tool = module.get_bin_path("grub2-setpassword")
+    if not tool:
+        return False, ("Review: the vendor grub2-setpassword utility is unavailable.", False)
+    if module.check_mode:
+        return True, ("Would generate a UEFI GRUB password entry with grub2-setpassword.", False)
+    with tempfile.TemporaryDirectory(prefix="rhel8-stig-grub-") as directory:
+        try:
+            result = generate_grub_password(tool, directory, password_bytes)
+        except OSError:
+            return False, ("Review: could not open a private terminal for grub2-setpassword.", False)
+        generated = read(os.path.join(directory, "user.cfg"), missing=True)
+        match = grub_password_hash(generated)
+        if result or not match or generated.strip() != "GRUB2_PASSWORD=" + match.group(0) or int(match.group(1)) > 10000000:
+            return False, ("Review: grub2-setpassword did not produce a usable staged password file.", False)
+        # Check the vendor utility consumed the supplied password unchanged before writing to /boot.
+        digest = hashlib.pbkdf2_hmac("sha512", password_bytes, bytes.fromhex(match.group(2)),
+                                    int(match.group(1)))
+        if not hmac.compare_digest(digest, bytes.fromhex(match.group(3))):
+            return False, ("Review: the vendor utility did not preserve the supplied password exactly.", False)
+        changed = write(module, path, generated, 0o600, backups)
+    return changed, ("UEFI GRUB password entry installed. Verify boot edit and maintenance access at the console.", False)
 
 
 def write_without_backup(module, path, old):
@@ -699,6 +801,7 @@ def main():
         "shadow": shadow, "repositories": repositories, "gdm": gdm, "cad": cad,
         "logind": logind, "tmout": tmout, "kernel": kernel, "audit": audit,
         "audit_modes": audit_modes, "audit_forwarding": audit_forwarding, "fapolicyd": fapolicyd,
+        "grub_uefi_password": grub_uefi_password,
     }
     module = AnsibleModule(
         argument_spec={
@@ -717,6 +820,8 @@ def main():
             "enable_fapolicyd": {"type": "bool", "default": False},
             "enforce_fapolicyd": {"type": "bool", "default": False},
             "fapolicyd_reviewed": {"type": "bool", "default": False},
+            "grub_password_reviewed": {"type": "bool", "default": False},
+            "grub_password": {"type": "str", "default": "", "no_log": True},
         },
         supports_check_mode=True,
     )

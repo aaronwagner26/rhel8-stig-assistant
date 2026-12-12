@@ -42,6 +42,29 @@
   loop_control:
     label: "{{ item.item.id }}"
 
+- name: Configure the reviewed UEFI GRUB password
+  when: stig_run_enabled['V-230234'] | bool
+  block:
+    - name: Check or generate the password with the vendor GRUB utility
+      no_log: true
+      stig_rhel8_platform:
+        action: grub_uefi_password
+        backup: "{{ stig_backup | bool }}"
+        grub_password_reviewed: "{{ stig_grub_password_reviewed | default(false) | bool }}"
+        grub_password: "{{ stig_grub_password | default('') }}"
+      register: stig_grub_password_result
+
+    - name: Record the UEFI GRUB password result
+      no_log: true
+      ansible.builtin.set_fact:
+        stig_status: "{{ stig_status | combine({'V-230234': stig_grub_password_result.result}) }}"
+        stig_changed_rules: "{{ stig_changed_rules + (['V-230234'] if stig_grub_password_result.changed else []) }}"
+
+    - name: Report any existing GRUB password configuration backup
+      ansible.builtin.debug:
+        var: stig_grub_password_result.backup_files
+      when: stig_grub_password_result.backup_files | length > 0
+
 - name: Disable the GNOME Ctrl-Alt-Delete logout binding
   when: stig_run_enabled['V-230530'] | bool
   block:

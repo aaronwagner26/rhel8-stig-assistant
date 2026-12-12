@@ -1,6 +1,6 @@
 # RHEL 8 STIG remediation
 
-This bundle covers 62 selected RHEL 8 STIG V2R9 findings. [FINDINGS.md](FINDINGS.md) lists each finding, its default, and the evidence or site input it needs. The playbook targets RHEL 8 over SSH and processes one host at a time. The final STIG summary groups IPs with matching outcomes.
+This bundle covers 74 selected RHEL 8 STIG V2R9 findings. [FINDINGS.md](FINDINGS.md) lists each finding, its default, and the evidence or site input it needs. The playbook targets RHEL 8 over SSH and processes one host at a time. The final STIG summary groups IPs with matching outcomes.
 
 ## Run from the Ansible server
 
@@ -82,6 +82,14 @@ If an earlier run failed while enabling the service, check its current boot sett
 For a run without a checklist, edit the `stig_enabled` booleans in [switches.yml](switches.yml) or at the top of the standalone playbook. Review the inputs immediately below the switches and in the findings list. A false switch skips the control on that run. Undoing an earlier change requires restoring its configuration. Use separate limited runs for hosts with different approved values. The play-level variables take precedence over ordinary inventory variables for switches and site inputs. To supply a separate complete configuration file, pass `-e @site-switches.yml` with the same map and variable names.
 
 Handlers update the dconf database and restart logind where its configuration changed. The SSH, time, application policy, and log forwarding tasks that need immediate validation and rollback activate their own changes. Permanent files or vendor configuration tools hold the settings across normal service restarts and reboots.
+
+### Review boot, network, and peripheral changes
+
+The newly added findings default to off for runs without a checklist. Checklist mode selects matching Open findings and still applies their individual prerequisites. For a UEFI GRUB password, set `stig_grub_password_reviewed` after verifying console recovery and supply `stig_grub_password` from a private Ansible Vault variables file. An existing valid password is preserved. Confirm access at the boot console. [Red Hat GRUB password procedure](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/managing_monitoring_and_updating_the_kernel/assembly_protecting-grub-with-a-password_managing-monitoring-and-updating-the-kernel)
+
+If V-230223 is selected, the shared crypto transaction requires `stig_system_crypto_change_reviewed` before changing the host policy. Review RHEL package compatibility and the SSH, TLS, Kerberos, and IdM workloads on the specific host. For V-244525 or V-288830, set `stig_sshd_restart_reviewed` only after confirming console or independent management access. V-244525 configures its required `ClientAliveCountMax 1` as part of the same SSH transaction. [Red Hat crypto policy guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/security_hardening/using-the-system-wide-cryptographic-policies_security-hardening)
+
+List reviewed NFS mountpoints in `stig_nfs_mounts`. The three finding switches add their respective `noexec`, `nodev`, and `nosuid` options to fstab. Already mounted shares retain their running options until approved activation. For USBGuard, supply a host-specific approved policy in `stig_usbguard_policy`, or use an existing reviewed policy, and set `stig_usbguard_activation_approved` after confirming a non-USB recovery path. The activation path needs the vendor USBGuard rule parser. [Red Hat USBGuard guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/security_hardening/assembly_protecting-systems-against-intrusive-usb-devices_security-hardening)
 
 ## Reboot after remediation
 

@@ -9,6 +9,9 @@
     boot_text_approved: "{{ stig_boot_text_approved | default(false) | bool }}"
     graphical_target_exception: "{{ stig_graphical_target_exception | default(false) | bool }}"
     login_banner: "{{ stig_gnome_login_banner | default('') }}"
+    separate_banner_text: "{{ stig_run_enabled['V-230226'] | bool }}"
+    usbguard_activation_approved: "{{ stig_usbguard_activation_approved | default(false) | bool }}"
+    usbguard_policy: "{{ (stig_usbguard_policy | default('')) if item.action == 'usbguard' else '' }}"
   register: stig_additional_system_results
   vars:
     _stig_system_actions:
@@ -16,9 +19,12 @@
       - { id: V-230492, action: epel }
       - { id: V-230560, action: iprutils }
       - { id: V-230561, action: tuned }
+      - { id: V-230226, action: banner_text }
       - { id: V-244519, action: banner }
       - { id: V-244536, action: user_list }
       - { id: V-251718, action: boot_target }
+      - { id: V-230352, action: idle_lock }
+      - { id: V-230524, action: usbguard }
     _stig_selected_system_ids: >-
       {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
   loop: "{{ _stig_system_actions | selectattr('id', 'in', _stig_selected_system_ids) | list }}"

@@ -63,6 +63,18 @@ stig_enabled:
   V-230497: false  # Block TIPC
   V-230498: false  # Block cramfs
   V-230499: false  # Block IEEE 1394 FireWire
+  V-230234: false  # Reviewed UEFI GRUB password
+  V-230524: false  # Reviewed USBGuard policy and activation
+  V-244525: false  # SSH idle interval and reviewed restart
+  V-284947: false  # Reviewed IPv4 reverse-path filtering
+  V-230226: false  # Approved GDM notification text
+  V-230352: false  # GNOME idle session lock
+  V-244553: false  # Ignore IPv4 ICMP redirects
+  V-230306: false  # NFS noexec on approved mounts
+  V-288830: false  # Make sshd inherit systemwide crypto policy
+  V-230223: false  # Reviewed systemwide FIPS policy
+  V-230307: false  # NFS nodev on approved mounts
+  V-230308: false  # NFS nosuid on approved mounts
 
 # Optional STIG Viewer checklist selection. File paths refer to the controller.
 # Set one path, map each target to its file, or scan a checklist directory.
@@ -107,6 +119,8 @@ stig_group_repairs: {}
 stig_storage_sample_limit: 15
 stig_usb_rebuild_initramfs: false
 stig_noexec_home_mounts: []
+# Approve exact fstab NFS mountpoints for V-230306/307/308. Each rule selects its own option.
+stig_nfs_mounts: []
 stig_public_directory_owner_repairs: {}
 stig_public_directory_group_repairs: {}
 stig_home_root_group_repairs: {}
@@ -121,6 +135,11 @@ stig_dns_nm_connection_uuid: ""
 stig_dns_static_resolv_conf: false
 stig_dns_cloud_ha_exception: false
 stig_loaded_module_block_reviewed: false
+# Review the SSH restart, routing, and application and IdM compatibility before opting in.
+stig_sshd_restart_reviewed: false
+stig_ipv4_rp_filter_reviewed: false
+stig_ipv4_redirects_live_reviewed: false
+stig_system_crypto_change_reviewed: false
 # Skip all network tasks even when the checklist marks them Open.
 stig_skip_network: false
 
@@ -143,6 +162,11 @@ _stig_network_ids:
   - V-230497
   - V-230498
   - V-230499
+  - V-244525
+  - V-284947
+  - V-244553
+  - V-288830
+  - V-230223
 
 # Authentication
 stig_sssd_smartcard_ready: false
@@ -157,3 +181,10 @@ stig_mission_packages: []
 stig_boot_text_approved: false
 stig_graphical_target_exception: false
 stig_gnome_login_banner: ""
+# Use a host-specific USBGuard policy. Empty preserves the existing policy for verification.
+stig_usbguard_policy: ""
+stig_usbguard_activation_approved: false
+
+# Keep the actual UEFI boot password in an encrypted Ansible Vault variables file.
+stig_grub_password_reviewed: false
+stig_grub_password: ""

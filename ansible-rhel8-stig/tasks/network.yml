@@ -12,6 +12,10 @@
     dns_static_resolv_conf: "{{ stig_dns_static_resolv_conf | default(false) | bool }}"
     dns_cloud_ha_exception: "{{ stig_dns_cloud_ha_exception | default(false) | bool }}"
     loaded_module_block_reviewed: "{{ stig_loaded_module_block_reviewed | default(false) | bool }}"
+    sshd_restart_reviewed: "{{ stig_sshd_restart_reviewed | default(false) | bool }}"
+    ipv4_rp_filter_reviewed: "{{ stig_ipv4_rp_filter_reviewed | default(false) | bool }}"
+    ipv4_redirects_live_reviewed: "{{ stig_ipv4_redirects_live_reviewed | default(false) | bool }}"
+    system_crypto_change_reviewed: "{{ stig_system_crypto_change_reviewed | default(false) | bool }}"
   register: stig_network_result
   when: >-
     stig_run_enabled | dict2items | selectattr('key', 'in', _stig_network_ids) |

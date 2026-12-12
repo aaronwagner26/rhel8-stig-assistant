@@ -24,6 +24,8 @@ SSH_IDS = {
     "V-272482": ("client", "macs"),
     "V-272483": ("client", "ciphers"),
 }
+SYSTEM_FIPS = "V-230223"
+FIPS_POLICY_HASHES = {"SHA2-224", "SHA2-256", "SHA2-384", "SHA2-512", "SHA3-256", "SHA3-384", "SHA3-512"}
 SSH_ALGORITHMS = {
     "macs": {
         "hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com",
@@ -213,9 +215,14 @@ class Network:
 
     def run(self):
         enabled = self.module.params["enabled"]
+        if boolean(enabled.get("V-288830", False), strict=False):
+            self.record(["V-288830"], self.sshd_inherit_policy)
+        if boolean(enabled.get("V-244525", False), strict=False):
+            self.record(["V-244525"], self.sshd_client_alive)
         ssh = [rule for rule in SSH_IDS if boolean(enabled.get(rule, False), strict=False)]
-        if ssh:
-            self.record(ssh, lambda: self.crypto_policy(ssh))
+        system_fips = boolean(enabled.get(SYSTEM_FIPS, False), strict=False)
+        if ssh or system_fips:
+            self.record(ssh + ([SYSTEM_FIPS] if system_fips else []), lambda: self.crypto_policy(ssh, system_fips))
         for rule, operation in (
             ("V-288829", self.openssl),
             ("V-244528", self.gssapi),
@@ -224,6 +231,8 @@ class Network:
             ("V-244544", self.firewall_active),
             ("V-230504", self.firewall_zones),
             ("V-250317", self.forwarding),
+            ("V-284947", self.rp_filter),
+            ("V-244553", self.accept_redirects),
         ):
             if boolean(enabled.get(rule, False), strict=False):
                 self.record([rule], operation)
@@ -246,19 +255,33 @@ class Network:
         else:
             self.status.update({rule: result for rule in rules})
 
-    def ssh_server_args(self):
+    def ssh_server_args(self, allow_crypto_override=False, require_stock=False):
+        backend = "/etc/crypto-policies/back-ends/opensshserver.config"
+        sysconfig = "/etc/sysconfig/sshd"
         exec_start = self.command([
             "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sshd.service",
         ]).stdout
         env_files = self.command([
             "/usr/bin/systemctl", "show", "--property=EnvironmentFiles", "--value", "sshd.service",
         ]).stdout
-        if "$CRYPTO_POLICY" not in exec_start or "/etc/crypto-policies/back-ends/opensshserver.config" not in env_files:
+        if "$CRYPTO_POLICY" not in exec_start or backend not in env_files:
             raise ReviewRequired("The sshd unit does not use the standard RHEL 8 crypto policy backend.")
-        if "/etc/sysconfig/sshd" in env_files and os.path.isfile("/etc/sysconfig/sshd"):
-            for line in read("/etc/sysconfig/sshd").splitlines():
+        if require_stock:
+            sources = re.findall(r"(?:^|\s)(/\S+)(?=\s|$)", env_files)
+            stock_launch = re.search(r"/usr/sbin/sshd\s+-D\s+\$OPTIONS\s+\$CRYPTO_POLICY(?:\s*[;}]|\s*$)", exec_start)
+            if sources != [backend, sysconfig] or not stock_launch:
+                raise ReviewRequired("Review sshd launch arguments or environment files outside the standard RHEL 8 configuration.")
+            unset = self.command([
+                "/usr/bin/systemctl", "show", "--property=UnsetEnvironment", "--value", "sshd.service",
+            ]).stdout.split()
+            if any(value.partition("=")[0] == "CRYPTO_POLICY" for value in unset):
+                raise ReviewRequired("The sshd unit explicitly unsets CRYPTO_POLICY.")
+        if sysconfig in env_files and os.path.isfile(sysconfig):
+            for line in read(sysconfig).splitlines():
                 if active(line) and re.match(r"\s*(?:export\s+)?(?:CRYPTO_POLICY|OPTIONS)\s*=", line):
                     name, value = line.split("=", 1)
+                    if name.strip().endswith("CRYPTO_POLICY") and allow_crypto_override:
+                        continue
                     tokens = shlex.split(value, comments=True)
                     if name.strip().endswith("CRYPTO_POLICY") or any(tokens):
                         raise ReviewRequired(
@@ -266,7 +289,7 @@ class Network:
                                 name.strip()
                             )
                         )
-        policy = read("/etc/crypto-policies/back-ends/opensshserver.config")
+        policy = read(backend)
         assignment = re.search(r"(?m)^\s*CRYPTO_POLICY=(.+)$", policy)
         if not assignment:
             raise ReviewRequired("The opensshserver.config backend has no active CRYPTO_POLICY assignment.")
@@ -305,31 +328,54 @@ class Network:
             results[rule] = bool(configured and selected and configured <= allowed and selected <= allowed)
         return results
 
-    def crypto_policy(self, rules):
-        initial = self.crypto_results(rules)
+    def verified_fips_policy(self, current):
+        path = "/etc/crypto-policies/state/CURRENT.pol"
+        if current != "FIPS" or not os.path.isfile(path):
+            return False
+        policy = read(path)
+        hashes = re.findall(r"(?m)^[ \t]*hash[ \t]*=[ \t]*([^\r\n#]+)", policy)
+        sizes = re.findall(r"(?m)^[ \t]*min_rsa_size[ \t]*=[ \t]*([0-9]+)[ \t]*(?:#.*)?$", policy)
+        if len(hashes) != 1 or len(sizes) != 1 or int(sizes[0]) < 2048:
+            return False
+        observed = set(hashes[0].split())
+        allowed = FIPS_POLICY_HASHES | {"SHA2-512-224", "SHA2-512-256"}
+        return FIPS_POLICY_HASHES <= observed <= allowed
+
+    def crypto_policy(self, rules, system_fips=False):
+        update = "/usr/bin/update-crypto-policies"
+        current = self.command([update, "--show"]).stdout.strip() if system_fips else None
+        initial = self.crypto_results(rules) if rules else {}
+        if system_fips:
+            initial[SYSTEM_FIPS] = self.verified_fips_policy(current)
         needing_change = [rule for rule, passed in initial.items() if not passed]
         already_satisfied = "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
-        if not needing_change:
-            return already_satisfied
+        fips_satisfied = "Verified the systemwide FIPS policy, required hashes, and minimum RSA key size."
 
-        def outcome(message):
-            if len(needing_change) == len(initial):
+        def outcome(message, fips_message=None):
+            if not system_fips and (not needing_change or len(needing_change) == len(initial)):
                 return message
-            return {rule: already_satisfied if passed else message for rule, passed in initial.items()}
-
-        update = "/usr/bin/update-crypto-policies"
-        current = self.command([update, "--show"]).stdout.strip()
-        if current not in ("DEFAULT", "LEGACY", "FUTURE", "FIPS"):
             return {
-                rule: (
-                    already_satisfied
-                    if passed else "Review required. Preserve the existing custom crypto policy and review its SSH backend."
-                )
+                rule: ((fips_satisfied if passed else fips_message or message) if rule == SYSTEM_FIPS
+                       else (already_satisfied if passed else message))
                 for rule, passed in initial.items()
             }
+
+        if not needing_change:
+            return outcome(already_satisfied)
+        if current is None:
+            current = self.command([update, "--show"]).stdout.strip()
+        if current not in ("DEFAULT", "LEGACY", "FUTURE", "FIPS"):
+            return outcome("Review required. Preserve the existing custom crypto policy and review its SSH backend.",
+                           "Review required. The existing custom crypto policy needs a site migration plan.")
+        if system_fips and not self.module.params["system_crypto_change_reviewed"]:
+            return outcome("Review required. Approve the shared policy change with stig_system_crypto_change_reviewed "
+                           "after reviewing SSH, TLS, and Kerberos compatibility.")
+        if system_fips and os.path.lexists("/etc/crypto-policies/policies/FIPS.pol"):
+            return outcome("Review required. A local FIPS policy definition supersedes the vendor policy.")
         if self.module.check_mode:
             self.note_change(needing_change)
-            return outcome("Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults.")
+            return outcome("Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults.",
+                           "Would apply the vendor FIPS policy and verify the required hashes and minimum RSA key size.")
         # Rerunning with FIPS selected can restore supported generated backend files.
         # Retain the old policy and backends to recover local overrides if validation fails.
         saved = {}
@@ -343,11 +389,14 @@ class Network:
                     self.backups.append(self.module.backup_local(path))
         try:
             self.command([update, "--set", "FIPS"])
-            if not all(self.crypto_results(rules).values()):
+            if rules and not all(self.crypto_results(rules).values()):
                 raise ReviewRequired(
                     "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
                     "integrity, RHEL errata, and site-specific SSH overrides."
                 )
+            if system_fips and not self.verified_fips_policy(self.command([update, "--show"]).stdout.strip()):
+                raise ReviewRequired("The installed vendor FIPS policy did not verify the required hashes and RSA size. "
+                                     "Review crypto-policies package updates for the target's RHEL release.")
         except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as change_error:
             try:
                 self.command([update, "--set", current])
@@ -378,7 +427,8 @@ class Network:
             return outcome("Review required. {}".format(change_error))
         self.note_change(needing_change)
         self.reboot = True
-        return outcome("Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate.")
+        return outcome("Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate.",
+                       "Vendor FIPS policy configured and required cryptography verified. Restart affected applications or reboot to activate.")
 
     def openssl(self):
         path = "/etc/pki/tls/openssl.cnf"
@@ -471,6 +521,142 @@ class Network:
                         if not os.path.realpath(child).startswith("/etc/ssh/"):
                             raise ReviewRequired("Review the externally managed SSH include " + child)
                         yield from self.ssh_config_files(child, seen)
+
+    def apply_reviewed_sshd(self, edits, verify):
+        if not edits:
+            verify()
+            return "Verified persistent configuration."
+        running = self.unit_state("sshd.service") == "active"
+        if running and not self.module.params["sshd_restart_reviewed"]:
+            raise ReviewRequired(
+                "Verify a console or independent management login and set stig_sshd_restart_reviewed "
+                "to change and restart the active sshd service."
+            )
+        if self.module.check_mode:
+            self.note_change()
+            return "Would restart active sshd after validation." if running else "Would stage settings for the next sshd start."
+
+        def restart():
+            # A full restart re-reads systemd EnvironmentFile values, unlike reload.
+            self.command(["/usr/bin/systemctl", "restart", "sshd.service"])
+            if self.unit_state("sshd.service") != "active":
+                raise ReviewRequired("sshd did not stay active after restart.")
+
+        self.deploy(edits, validate=verify, activate=restart if running else None)
+        return "Restarted and validated sshd." if running else "Activation pending until the next sshd start."
+
+    def sshd_inherit_policy(self):
+        path = "/etc/sysconfig/sshd"
+        if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
+            raise ReviewRequired("The sshd environment file is a symlink or special file. Update its authoritative source.")
+        before = read(path).splitlines() if os.path.isfile(path) else []
+        policy = re.compile(r"^\s*(?:export\s+)?CRYPTO_POLICY\s*(?:=|$)")
+        canonical = "# CRYPTO_POLICY="
+        active_policy = any(policy.match(line) for line in before)
+        if active_policy:
+            for line in before:
+                if active(line) and (line.rstrip().endswith("\\") or not shlex.split(line, comments=True)):
+                    raise ReviewRequired("Review nonstandard or continued sshd environment settings before editing.")
+        arguments = self.ssh_server_args(allow_crypto_override=True, require_stock=True)
+        if not arguments:
+            raise ReviewRequired("The generated SSH policy backend has no arguments to inherit.")
+        self.command(["/usr/sbin/sshd", "-t"] + arguments)
+        after = []
+        placed = False
+        for line in before:
+            if policy.match(line):
+                after.append(annotated(line))
+                if not placed:
+                    after.append(canonical)
+                    placed = True
+            elif not active_policy or line.strip() != canonical:
+                after.append(line)
+        if canonical not in (line.strip() for line in after):
+            after.append(canonical)
+
+        def verify():
+            effective = self.ssh_server_args(require_stock=True)
+            self.command(["/usr/sbin/sshd", "-t"] + effective)
+
+        edits = {path: config_text(after)} if after != before else {}
+        result = self.apply_reviewed_sshd(edits, verify)
+        if self.module.check_mode and edits:
+            return "Would configure sshd to inherit the existing system-wide crypto policy. " + result
+        return "sshd inherits the existing system-wide crypto policy. " + result
+
+    def sshd_client_alive(self):
+        path = "/etc/ssh/sshd_config"
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ReviewRequired("The main sshd configuration is missing or a symlink or special file. Update its authoritative source.")
+        launch = self.command([
+            "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sshd.service",
+        ]).stdout
+        if re.search(r"\s(?:-f|-[oO])", launch):
+            raise ReviewRequired("Review direct sshd launch arguments before changing ClientAliveInterval.")
+        sysconfig = "/etc/sysconfig/sshd"
+        if os.path.isfile(sysconfig):
+            for line in read(sysconfig).splitlines():
+                options = re.match(r"^\s*(?:export\s+)?OPTIONS\s*=\s*(.*)$", line)
+                if options and any(shlex.split(options.group(1), comments=True)):
+                    raise ReviewRequired("Review nonempty sshd command-line OPTIONS before changing ClientAliveInterval.")
+        self.command(["/usr/sbin/sshd", "-t"])
+        files = list(self.ssh_config_files(path))
+        directive = re.compile(r"^\s*(ClientAliveInterval|ClientAliveCountMax)(?:\s*=\s*|\s+)(\S+)", re.I)
+        intervals = []
+        unit_seconds = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+        for _, lines in files:
+            for line in lines:
+                found = directive.match(line)
+                if found and found.group(1).lower() == "clientaliveinterval" and re.fullmatch(
+                    r"(?:[0-9]+[smhdw])*[0-9]+[smhdw]?", found.group(2), re.I
+                ):
+                    units = re.findall(r"([0-9]+)([smhdw]?)", found.group(2).lower())
+                    seconds = sum(int(number) * unit_seconds[unit] for number, unit in units)
+                    if 0 < seconds <= 600:
+                        intervals.append(seconds)
+        target = min(intervals) if intervals else 600
+        settings = {
+            "clientaliveinterval": ("ClientAliveInterval", str(target)),
+            "clientalivecountmax": ("ClientAliveCountMax", "1"),
+        }
+        edits = {}
+        for source, lines in files:
+            after = []
+            global_settings = set()
+            in_match = False
+            for line in lines:
+                if re.match(r"^\s*Match\b", line, re.I):
+                    in_match = True
+                found = directive.match(line)
+                if not found:
+                    after.append(line)
+                    continue
+                key = found.group(1).lower()
+                option, value = settings[key]
+                if found.group(2) == value:
+                    after.append(line)
+                else:
+                    after.extend([annotated(line), option + " " + value])
+                if not in_match:
+                    global_settings.add(key)
+            if source == os.path.realpath(path):
+                first = next((i for i, line in enumerate(after)
+                              if re.match(r"^\s*(?:Match|Include)\b", line, re.I)), len(after))
+                after[first:first] = [option + " " + value for key, (option, value) in settings.items()
+                                      if key not in global_settings]
+            if after != lines:
+                edits[source] = config_text(after)
+
+        def verify():
+            self.command(["/usr/sbin/sshd", "-t"])
+            effective = self.command(["/usr/sbin/sshd", "-T"]).stdout
+            values = dict(re.findall(r"(?m)^(clientaliveinterval|clientalivecountmax)\s+([0-9]+)$", effective))
+            if any(values.get(key) != value for key, (_, value) in settings.items()):
+                raise ReviewRequired("Effective sshd settings do not match the selected ClientAliveInterval and ClientAliveCountMax 1.")
+
+        applied = self.apply_reviewed_sshd(edits, verify)
+        prefix = "Would set " if self.module.check_mode and edits else ""
+        return prefix + "ClientAliveInterval {} and ClientAliveCountMax 1 in persistent sshd configuration. ".format(target) + applied
 
     def gssapi(self):
         path = "/etc/ssh/sshd_config"
@@ -751,6 +937,123 @@ class Network:
         self.deploy(edits, activate=activate, recover=recover)
         self.note_change()
         return "IPv4 forwarding disabled in persistent configuration and running kernel."
+
+    def ipv4_setting_edits(self, key, value, drop_in, allow_vendor_default=False):
+        candidates = ["/etc/sysctl.conf", drop_in]
+        for directory in ("/run", "/usr/local/lib", "/usr/lib", "/lib", "/etc"):
+            candidates.extend(sorted(glob.glob(directory + "/sysctl.d/*.conf")))
+        edits = {}
+        local_assignments = set()
+        locally_configured = set()
+        vendor_conflicts = set()
+        seen = set()
+        assignment = re.compile(r"^\s*-?\s*([\w./]+)\s*=\s*([^\s#;]*)")
+        canonical = key + " = " + value
+        for candidate in candidates:
+            # Inspect the effective symlink target once, and leave generated and vendor files untouched.
+            path = os.path.realpath(candidate)
+            if path in seen:
+                if path in locally_configured and candidate.startswith("/etc/sysctl.d/"):
+                    local_assignments.add(os.path.basename(candidate))
+                continue
+            if not os.path.isfile(path):
+                continue
+            seen.add(path)
+            editable = candidate.startswith("/etc/") and path.startswith("/etc/")
+            before = read(path).splitlines()
+            after = []
+            for line in before:
+                parsed = assignment.match(line)
+                if not parsed or parsed.group(1).replace("/", ".") != key:
+                    after.append(line)
+                    continue
+                if editable:
+                    locally_configured.add(path)
+                    local_assignments.add(os.path.basename(candidate) if candidate != "/etc/sysctl.conf" else "")
+                    if parsed.group(2) != value:
+                        after.extend([annotated(line), canonical])
+                        continue
+                elif parsed.group(2) != value:
+                    if allow_vendor_default and path.startswith(("/usr/lib/sysctl.d/", "/lib/sysctl.d/")):
+                        vendor_conflicts.add(os.path.basename(candidate))
+                    else:
+                        raise ReviewRequired("Fix the conflicting " + key + " setting at its source: " + candidate)
+                after.append(line)
+            if after != before:
+                edits[path] = config_text(after)
+        if vendor_conflicts and max(vendor_conflicts) >= os.path.basename(drop_in):
+            if not local_assignments or max(local_assignments) <= max(vendor_conflicts):
+                raise ReviewRequired(
+                    "A late vendor setting for " + key + " would override the local drop-in. "
+                    "Set the value at the authoritative configuration source."
+                )
+        if not any(local_assignments) or (vendor_conflicts and max(local_assignments) <= max(vendor_conflicts)):
+            if os.path.lexists(drop_in) and (os.path.islink(drop_in) or not os.path.isfile(drop_in)):
+                raise ReviewRequired("The sysctl drop-in path is a symlink or special file: " + drop_in)
+            previous = read(drop_in).splitlines() if os.path.isfile(drop_in) else []
+            edits[drop_in] = config_text(previous + [canonical])
+        return edits
+
+    def apply_ipv4_setting(self, key, value, edits, previous, live):
+        sysctl = "/usr/sbin/sysctl"
+
+        def verify_and_apply():
+            self.command([sysctl, "-w", key + "=" + value])
+            if self.command([sysctl, "-n", key]).stdout.strip() != value:
+                raise ReviewRequired("The effective value for " + key + " did not match the persistent setting.")
+
+        def recover():
+            self.command([sysctl, "-w", key + "=" + previous])
+            if self.command([sysctl, "-n", key]).stdout.strip() != previous:
+                raise ReviewRequired("Could not verify the restored runtime value for " + key + ".")
+
+        activating = live and previous != value
+        if not edits and not activating:
+            return
+        if self.module.check_mode:
+            self.note_change()
+            return
+        self.deploy(edits, activate=verify_and_apply if activating else None, recover=recover)
+        if activating:
+            self.note_change()
+
+    def rp_filter(self):
+        key = "net.ipv4.conf.default.rp_filter"
+        previous = self.command(["/usr/sbin/sysctl", "-n", key]).stdout.strip()
+        edits = self.ipv4_setting_edits(
+            key, "1", "/etc/sysctl.d/99-z-rhel8-stig-ipv4-rp-filter.conf", allow_vendor_default=True,
+        )
+        if not edits and previous == "1":
+            return "Strict IPv4 reverse-path filtering is verified for the default setting."
+        if self.module.params["ipv4_router"]:
+            raise ReviewRequired("This host is designated as a router. Document the routing requirements before changing rp_filter.")
+        if not self.module.params["ipv4_rp_filter_reviewed"]:
+            raise ReviewRequired(
+                "Review asymmetric routes, multi-homing, policy routing, and management connectivity before setting "
+                "stig_ipv4_rp_filter_reviewed to change the kernel default."
+            )
+        if previous not in ("0", "1", "2"):
+            raise ReviewRequired("The existing rp_filter value could not be parsed for safe runtime restoration.")
+        self.apply_ipv4_setting(key, "1", edits, previous, live=True)
+        if self.module.check_mode:
+            return "Would set strict IPv4 reverse-path filtering for the default setting only."
+        return "Strict IPv4 reverse-path filtering is configured and verified for the default setting."
+
+    def accept_redirects(self):
+        key = "net.ipv4.conf.all.accept_redirects"
+        previous = self.command(["/usr/sbin/sysctl", "-n", key]).stdout.strip()
+        edits = self.ipv4_setting_edits(key, "0", "/etc/sysctl.d/99-z-rhel8-stig-ipv4-redirects.conf")
+        live = self.module.params["ipv4_redirects_live_reviewed"]
+        if previous not in ("0", "1"):
+            raise ReviewRequired("The existing accept_redirects value could not be parsed for safe runtime restoration.")
+        self.apply_ipv4_setting(key, "0", edits, previous, live)
+        if self.module.check_mode and (edits or live and previous != "0"):
+            return "Would set persistent IPv4 all.accept_redirects=0." + (
+                " Would activate the reviewed runtime setting." if live and previous != "0" else ""
+            )
+        if not live and previous != "0":
+            return "IPv4 all.accept_redirects=0 is configured persistently. Runtime activation pending review."
+        return "IPv4 all.accept_redirects=0 is verified in persistent configuration and the running kernel."
 
 
     def dns(self):
@@ -1052,6 +1355,10 @@ def main():
             "ntp_servers": {"type": "list", "elements": "str", "default": []},
             "ipv4_router": {"type": "bool", "default": False},
             "firewalld_start_reviewed": {"type": "bool", "default": False},
+            "sshd_restart_reviewed": {"type": "bool", "default": False},
+            "ipv4_rp_filter_reviewed": {"type": "bool", "default": False},
+            "ipv4_redirects_live_reviewed": {"type": "bool", "default": False},
+            "system_crypto_change_reviewed": {"type": "bool", "default": False},
             "dns_servers": {"type": "list", "elements": "str", "default": []},
             "dns_nm_connection_uuid": {"type": "str", "default": ""},
             "dns_static_resolv_conf": {"type": "bool", "default": False},

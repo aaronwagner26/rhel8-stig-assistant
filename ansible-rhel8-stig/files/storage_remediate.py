@@ -20,6 +20,12 @@ import tempfile
 
 
 KEEP_LOCAL = {"btrfs", "bcachefs", "ext2", "ext3", "ext4", "f2fs", "jfs", "xfs", "zfs"}
+NFS_TYPES = {"nfs", "nfs4"}
+NFS_RESTRICTIONS = (
+    ("V-230306", "noexec", "exec"),
+    ("V-230307", "nodev", "dev"),
+    ("V-230308", "nosuid", "suid"),
+)
 BLOCK_OPTIONS = re.compile(r"^\s*(blacklist|install)\s+usb[-_]storage(?:\s+(.*?))?\s*$")
 USB_DRIVERS = re.compile(r"(?:^|/)(?:usb[-_]storage|uas)\.ko(?:\.[^\s]+)?(?:\s|$)", re.M)
 
@@ -78,7 +84,8 @@ def mount_inventory():
             path = unescape(details[4])
             block = os.path.exists("/sys/dev/block/" + details[2]) or device.startswith("/dev/")
             mounts[path] = {"block": block, "local": block or fs_type in KEEP_LOCAL,
-                            "options": set(details[5].split(",")), "device": unescape(device)}
+                            "options": set(details[5].split(",")), "device": unescape(device),
+                            "fstype": fs_type}
     return mounts
 
 
@@ -170,14 +177,20 @@ def fstab_entry(line):
     return re.match(r"^\s*([^\s#]+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
 
 
-def update_fstab(original, settings):
-    """Stage each reviewed mount with all selected restrictions in one edit."""
-    lines = original.splitlines(keepends=True)
+def fstab_entries(lines):
     entries = collections.defaultdict(list)
     for index, line in enumerate(lines):
         match = fstab_entry(line)
         if match:
             entries[unescape(match.group(2))].append((index, match))
+    return entries
+
+
+def update_fstab(original, settings, entries=None):
+    """Stage each reviewed mount with all selected restrictions in one edit."""
+    lines = original.splitlines(keepends=True)
+    if entries is None:
+        entries = fstab_entries(lines)
     persistent = {rule: set() for rule in settings}
     changed = {rule: set() for rule in settings}
     unresolved = {rule: [] for rule in settings}
@@ -197,6 +210,14 @@ def update_fstab(original, settings):
         changed_rules = []
         for rule in rules:
             control = settings[rule]
+            required_types = control.get("fstypes")
+            if required_types and match.group(3) not in required_types:
+                unresolved[rule].append("{} (the fstab entry does not describe the detected NFS mount)".format(path))
+                continue
+            managed_reason = control.get("manual_only", {}).get(path)
+            if managed_reason:
+                unresolved[rule].append("{} ({})".format(path, managed_reason))
+                continue
             option, opposite = control["option"], control["opposite"]
             if option in options and opposite not in options:
                 persistent[rule].add(path)
@@ -233,6 +254,9 @@ def home_mounts(mounts):
 
 
 def mount_restrictions(policy, mounts, enabled):
+    path = "/etc/fstab"
+    original, state = read_config(path)
+    entries = fstab_entries(original.splitlines(keepends=True))
     settings = {}
     if "V-230301" in enabled:
         settings["V-230301"] = {"option": "nodev", "opposite": "dev", "review": [],
@@ -242,9 +266,22 @@ def mount_restrictions(policy, mounts, enabled):
         targets, review = home_mounts(mounts)
         settings["V-230302"] = {"option": "noexec", "opposite": "exec", "review": review,
                                "targets": targets, "approved": set(policy["noexec_home_mounts"])}
-    path = "/etc/fstab"
-    original, state = read_config(path)
-    updated, persistent, changed, unresolved = update_fstab(original, settings)
+    if any(rule in enabled for rule, _, _ in NFS_RESTRICTIONS):
+        configured_nfs = {path for path, records in entries.items()
+                          if any(record.group(3) in NFS_TYPES for _, record in records)}
+        live_nfs = {path for path, entry in mounts.items() if entry.get("fstype") in NFS_TYPES}
+        targets = configured_nfs | live_nfs
+        manual_only = {path: "an active non-NFS mount occupies the configured NFS mountpoint"
+                       for path in (configured_nfs & mounts.keys()) - live_nfs
+                       if mounts[path].get("fstype") != "autofs"}
+        if "/" in targets:
+            manual_only["/"] = "the root filesystem requires manual review"
+        for rule, option, opposite in NFS_RESTRICTIONS:
+            if rule in enabled:
+                settings[rule] = {"option": option, "opposite": opposite, "review": [], "targets": targets,
+                                  "approved": set(policy.get("nfs_mounts", [])), "fstypes": NFS_TYPES,
+                                  "live_nfs": live_nfs, "manual_only": manual_only}
+    updated, persistent, changed, unresolved = update_fstab(original, settings, entries)
     _, backup = write_config(path, updated, original, state, policy["backup"], policy["dry_run"],
                              lambda candidate: checked("findmnt", "--verify", "--tab-file", candidate))
     results = {}
@@ -253,11 +290,29 @@ def mount_restrictions(policy, mounts, enabled):
         review = control["review"] + unresolved[rule]
         review.extend("{} (approved path is outside this control's detected mount scope)".format(path)
                       for path in sorted(control["approved"] - control["targets"]))
-        pending = [path for path in sorted(persistent[rule]) if option not in mounts[path]["options"]]
+        live = persistent[rule] & control.get("live_nfs", mounts.keys())
+        pending = [path for path in sorted(live) if option not in mounts[path]["options"]]
+        detail = {"mounts_examined": len(control["targets"]), "review": review,
+                  "fstab_adjustments": sorted(changed[rule]), option + "_pending_reboot": pending}
+        if "live_nfs" in control:
+            detail["persistent_only"] = sorted(persistent[rule] - control["live_nfs"])
+            manual_activation = []
+            for target in pending:
+                options = set(entries[target][0][1].group(4).split(","))
+                if "noauto" in options and "x-systemd.automount" not in options:
+                    manual_activation.append(target)
+            if manual_activation:
+                pending = [target for target in pending if target not in manual_activation]
+                detail[option + "_pending_reboot"] = pending
+                detail[option + "_pending_mount"] = manual_activation
+                review.extend("{} ({} takes effect at the next approved mount; noauto does not mount at boot)".format(target, option)
+                              for target in manual_activation)
+            if not control["targets"]:
+                detail["scope"] = "No configured or mounted NFS filesystems detected."
         results[rule] = {"changed": bool(changed[rule]), "reboot_required": bool(pending),
                          "backup": backup if changed[rule] else "",
-                         "detail": {"mounts_examined": len(control["targets"]), "review": review,
-                                    "fstab_adjustments": sorted(changed[rule]), option + "_pending_reboot": pending}}
+                         "applicable": bool(control["targets"]) if "live_nfs" in control else True,
+                         "detail": detail}
     return results
 
 
@@ -803,7 +858,7 @@ def main():
     if not 0 <= policy["sample_limit"] <= 1000:
         raise ValueError("stig_storage_sample_limit must be between 0 and 1000")
     validate_repair_maps(policy)
-    for name in ("nodev_mounts", "noexec_home_mounts"):
+    for name in ("nodev_mounts", "noexec_home_mounts", "nfs_mounts"):
         mount_paths = policy.setdefault(name, [])
         if not isinstance(mount_paths, list):
             raise ValueError("stig_{} must be a list of reviewed absolute mount paths".format(name))
@@ -818,7 +873,7 @@ def main():
     results = {}
     selected = set(policy["enabled"])
     for action, rules in (
-        (mount_restrictions, {"V-230301", "V-230302"}),
+        (mount_restrictions, {"V-230301", "V-230302"} | {rule for rule, _, _ in NFS_RESTRICTIONS}),
         (scan_filesystems, {"V-230326", "V-230327", "V-230243", "V-230318", "V-230319"}),
         (scan_homes, {"V-244531", "V-244532", "V-230322"}),
     ):
@@ -841,6 +896,8 @@ def main():
         result.setdefault("reboot_required", False)
         if result["detail"].get("review"):
             result["status"] = "Review required"
+        elif not result.get("applicable", True):
+            result["status"] = "Not applicable"
         elif result["changed"] and policy["dry_run"]:
             result["status"] = "Would change"
         elif result["reboot_required"]:

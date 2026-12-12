@@ -1,6 +1,6 @@
 # Selected RHEL 8 STIG findings
 
-62 selected findings, with 11 CAT I, 45 CAT II, and six CAT III. The tables use short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
+74 selected findings, with 14 CAT I, 54 CAT II, and six CAT III. The tables use short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
 
 ## CAT I
 
@@ -17,6 +17,9 @@
 | V-288829 | Use approved OpenSSL cryptography | Off | Checks the system crypto policy integration and restores its include when the vendor configuration structure supports it. Restart consumers or reboot as indicated. |
 | V-230329 | Disable unattended graphical logon | Off | Turns off GDM automatic login and any configured timed login. If GDM is running, apply at the next start. Review alternate display managers separately. |
 | V-230530 | Disable the graphical Ctrl-Alt-Delete binding | On | Applies a persistent, locked dconf binding for supported x86 GNOME hosts. Checks for a conflicting profile or later setting. Verify from a new desktop session. |
+| V-230223 | Use the systemwide FIPS cryptographic policy | Off | Checks the active policy, hash algorithms, and minimum RSA key size. Requires `stig_system_crypto_change_reviewed` for a policy change when this control is selected. Review compatibility and verify after restart. |
+| V-230234 | Require UEFI GRUB maintenance authentication | Off | Checks the active UEFI GRUB password file. With console recovery reviewed and a Vault-provided password, stages and validates the vendor-generated PBKDF2 file before installing it. Verify at the boot console. |
+| V-288830 | Make sshd inherit the systemwide crypto policy | Off | Restores vendor inheritance when an editable SSH-only override is found. Checks the systemd unit and effective sshd settings. Review the restart and retain console access. |
 
 Selecting any of the four SSH algorithm switches can change the host's **system-wide crypto policy** when the selected control fails. Review SSH, TLS and other affected consumers. The task preserves an existing custom policy for review and verifies the selected SSH defaults. Applying a vendor crypto policy is distinct from enabling kernel FIPS mode or establishing FIPS validation. [Red Hat security hardening guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html-single/security_hardening/index)
 
@@ -69,6 +72,15 @@ Selecting any of the four SSH algorithm switches can change the host's **system-
 | V-244532 | Group-own local interactive home contents by groups the owner belongs to | Off | Reports mismatches and applies explicit `stig_home_content_group_repairs` only to a group the home owner belongs to. |
 | V-244536 | Hide the user list at graphical login | Off | Configures the persistent GDM user-list setting. Verify on the graphical login screen. |
 | V-251718 | Use a text default target unless graphical boot is approved | Off | Stages the default boot target with `stig_boot_text_approved`. Use `stig_graphical_target_exception` for an approved graphical boot requirement. |
+| V-230226 | Set the approved graphical logon notice text | Off | Uses the approved notice in `stig_gnome_login_banner`. Updates the GDM dconf sources and compiles them with the existing handler. Verify the notice from the greeter. |
+| V-230306 | Prevent execution on imported NFS filesystems | Off | Adds `noexec` to approved fstab NFS mountpoints in `stig_nfs_mounts`. Verify workloads and activate through a reviewed mount or restart. |
+| V-230307 | Ignore special devices on imported NFS filesystems | Off | Adds `nodev` to approved fstab NFS mountpoints in `stig_nfs_mounts`. Verify the applicable mounts after activation. |
+| V-230308 | Ignore setuid and setgid bits on imported NFS filesystems | Off | Adds `nosuid` to approved fstab NFS mountpoints in `stig_nfs_mounts`. Verify the applicable mounts after activation. |
+| V-230352 | Lock idle GNOME sessions within 10 minutes | Off | Sets persistent GNOME idle and screen-lock policy and compiles the dconf databases. Test from a new graphical session. |
+| V-230524 | Block unauthorized USB peripherals | Off | Checks live and persistent USBGuard policy. Applies a host-approved policy and activates the service only after recovery access and device allowlisting are reviewed. |
+| V-244525 | Close unresponsive SSH sessions within 10 minutes | Off | Checks effective SSH keepalive settings and the companion count required by the benchmark. An active SSH restart needs `stig_sshd_restart_reviewed`. |
+| V-244553 | Ignore IPv4 ICMP redirects | Off | Stages `net.ipv4.conf.all.accept_redirects=0`. Use `stig_ipv4_redirects_live_reviewed` for the live update. Review conflicting generated settings at their source. |
+| V-284947 | Enable IPv4 reverse-path filtering on new interfaces | Off | Requires `stig_ipv4_rp_filter_reviewed` before changes. Review routers, multi-homed hosts, asymmetric paths, and upstream network configuration first. |
 
 ## CAT III
 
