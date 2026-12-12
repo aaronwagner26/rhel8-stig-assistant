@@ -52,7 +52,7 @@ Checklist mode automatically turns on every supported Open finding for that host
 
 ### Preview the checklist selection
 
-Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and print one compact list, with no remote connections. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
+Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and save one compact list to `/opt/ansible/stig-preview.txt`. The playbook prints the path after saving and makes zero remote connections in preview mode. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
 
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
@@ -73,7 +73,15 @@ Each summary line lists a finding, the IPs that share an outcome, the outcome, a
 
 The per-IP totals count each in-scope finding once. Checklist runs count Open findings only, including Open findings held for review or outside the playbook. Runs without a checklist count all configured switches. **Fixed** means the finding changed on this run and passed the applicable playbook checks. **Already satisfied** means those checks passed without a change. **Skipped** covers findings disabled for the run, excluded by tags, or detected as inapplicable. **Needs review** includes manual work, partial results, and settings still awaiting activation or validation. Check mode reports **Would change** separately and records zero fixes. Each host without a matching checklist is labeled as having no totals. Use a fresh scan to verify closure against the benchmark.
 
-On a Linux terminal using Ansible’s default stdout callback, the final summary and checklist preview use bold finding IDs and cyan target addresses. The summary uses green for **Fixed**, blue for **Already satisfied**, gray for **Skipped**, yellow for **Needs review**, and magenta for **Would change**. Ansible logs record the report as plain text while the terminal can still show it in color. Redirected output is plain by default. Custom stdout callbacks receive the report as a result for that callback to format. Add `-e stig_color_output=false` or set `NO_COLOR=1` for a plain report. `ANSIBLE_NOCOLOR=1` also disables Ansible’s own colors.
+The playbook saves the latest report for each run mode on the Ansible controller and prints its path. It writes `/opt/ansible/stig-report.txt` for an apply, `/opt/ansible/stig-check.txt` for `--check`, and `/opt/ansible/stig-preview.txt` for checklist preview. Check mode still writes the controller report. Each report defaults to mode `0644` and may contain internal IPs and configuration details. Set `-e stig_report_mode=0640` or `-e stig_report_mode=0600` to restrict access. The controller account needs write access to the directory. Set `-e stig_report_dir=/absolute/path` for a different directory or `-e stig_report_become=true` to use sudo on the controller.
+
+The playbook writes the syntax rules to `/opt/ansible/stig-report.nanorc`. On Nano versions that support `--rcfile`, open the report in view mode with the generated rules.
+
+```bash
+nano --rcfile=/opt/ansible/stig-report.nanorc -v /opt/ansible/stig-report.txt
+```
+
+On older Nano versions, add `include "/opt/ansible/stig-report.nanorc"` once to your active Nano config, typically `~/.nanorc`. Then use `nano -v /opt/ansible/stig-report.txt`. Use the path printed by the playbook for check mode or checklist preview. Nano highlights finding IDs, IP addresses, and outcome labels. The report itself is plain text. [GNU Nano syntax highlighting](https://www.nano-editor.org/dist/latest/nanorc.5.html#SYNTAX_HIGHLIGHTING)
 
 Ansible still prints its own `PLAY RECAP`. If a fatal error stops the rollout before the final report, use the failing task and `PLAY RECAP`. To hide messages for skipped tasks with Ansible's default callback, prefix the run command with `ANSIBLE_DISPLAY_SKIPPED_HOSTS=false`.
 
