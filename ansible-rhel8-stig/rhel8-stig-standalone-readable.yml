@@ -6251,137 +6251,166 @@
     - name: Display the final STIG report
       vars:
         _stig_report: "{{ _stig_summary }}"
-      block:
-        - &stig_terminal_report
-          name: Render the report on the controller terminal when available
-          no_log: true
+        _stig_report_task_name: Print one STIG summary grouped by finding and outcome
+      block: &stig_display_report
+        - name: Stage the report display on the Ansible controller
           ansible.builtin.command:
             argv:
               - "{{ ansible_playbook_python }}"
               - -c
               - |
-                import json
-                import os
-                import re
-                import stat
-                import sys
                 from pathlib import Path
+                from shutil import rmtree
+                import sys
+                from tempfile import mkdtemp
 
-                # Ansible captures a module's stdout. Use the controller's own
-                # terminal only when stdout itself is a TTY.
-                if sys.argv[2]:
-                    os.environ['ANSIBLE_CONFIG'] = sys.argv[2]
-                from ansible import constants as config
-
-                if (os.environ.get('NO_COLOR') or os.environ.get('TERM') == 'dumb'
-                        or config.ANSIBLE_NOCOLOR or config.DEFAULT_LOG_PATH or config.CALLBACKS_ENABLED
-                        or config.DEFAULT_STDOUT_CALLBACK not in ('default', 'ansible.builtin.default')):
-                    sys.exit(0)
-
-                def terminal_stdout(worker_pid):
-                    process = Path('/proc') / str(worker_pid)
-                    output = process / 'fd/1'
-                    # Newer Ansible workers send their own stdout to /dev/null.
-                    # In that case the worker's parent owns the callback console.
-                    if os.readlink(output) == '/dev/null':
-                        status = (process / 'status').read_text()
-                        parent = re.search(r'^PPid:\s+([0-9]+)$', status, re.MULTILINE)
-                        if not parent:
-                            return None
-                        output = Path('/proc') / parent[1] / 'fd/1'
-                    if not stat.S_ISCHR(output.stat().st_mode):
-                        return None
-                    fd = os.open(output, os.O_WRONLY | os.O_NOCTTY)
-                    if os.isatty(fd):
-                        return os.fdopen(fd, 'w', encoding='utf-8')
-                    os.close(fd)
-                    return None
-
-                def mark(text, style):
-                    return '\033[' + style + 'm' + text + '\033[0m' if style and text else text
-
-                palette = {'fixed': '92', 'satisfied': '94', 'skipped': '90',
-                           'review': '1;33', 'planned': '95'}
-                total_styles = {'Fixed': palette['fixed'], 'Already satisfied': palette['satisfied'],
-                                'Skipped': palette['skipped'], 'Needs review': palette['review'],
-                                'Would change': palette['planned'], 'Total': '1'}
-                controls = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-
-                def format_line(line, bucket, preview):
-                    line = controls.sub(' ', line)
-                    if line == 'Per-IP totals':
-                        return '\n' + mark(line, '1')
-                    if line.startswith(('STIG summary', 'Checklist preview')):
-                        return mark(line, '1')
-                    finding = re.match(r'^(\s*)(V-[0-9]+)(.*)$', line)
-                    if finding:
-                        indent, rule_id, rest = finding.groups()
-                        addresses, separator, result = rest.partition(' — ')
-                        if separator and not preview:
-                            status, divider, description = result.partition(' - ')
-                            return (indent + mark(rule_id, '1') + mark(addresses, '96')
-                                    + separator + mark(status, palette.get(bucket)) + divider + description)
-                        return indent + mark(rule_id, '1') + rest
-                    label, separator, totals = line.partition(' — ')
-                    if preview:
-                        if label.startswith(('No selected Open findings', 'No matching checklist')):
-                            return mark(label, palette['review']) + separator + mark(totals, '96')
-                        return mark(line, '96')
-                    if separator and totals.startswith(('Fixed:', 'No totals')):
-                        fields = [mark(field, total_styles.get(field.split(':', 1)[0], palette['review']))
-                                  for field in totals.split(' | ')]
-                        return mark(label, '96') + separator + ' | '.join(fields)
-                    checklist = re.match(r'^(Checklist )(\[.*?\])( — .*)$', line)
-                    if checklist:
-                        return checklist[1] + mark(checklist[2], '96') + checklist[3]
-                    heading, separator, targets = line.partition(': ')
-                    host_headings = ('Targets with results', 'No matching RHEL 8 checklist',
-                                     'No completed results', 'Reboot activation completed',
-                                     'Would need a reboot', 'Reboot pending')
-                    if separator and heading in host_headings:
-                        style = '1' if heading in ('Targets with results', 'Reboot activation completed') else palette['review']
-                        return mark(heading, style) + separator + mark(targets, '96')
-                    return line
-
+                root = Path(mkdtemp(prefix="rhel8-stig-report-"))
                 try:
-                    terminal = terminal_stdout(int(sys.argv[1]))
-                    if terminal is not None:
-                        report = json.load(sys.stdin)
-                        outcomes = report.get('outcomes', {})
-                        preview = report.get('preview', False)
-                        with terminal:
-                            lines = [format_line(line, outcomes.get(str(n)), preview)
-                                     for n, line in enumerate(report['lines'])]
-                            terminal.write('\n' + '\n'.join(lines) + '\n\n')
-                        print('displayed')
-                except (OSError, ValueError):
-                    pass  # Leave the report to the normal callback.
-              - "{{ lookup('ansible.builtin.pipe', 'echo \"$PPID\"', errors='ignore') | default('', true) }}"
-              - "{{ ansible_config_file | default('', true) }}"
-            stdin: "{{ _stig_report | to_json }}"
+                    (root / "action_plugins").mkdir()
+                    (root / "action_plugins" / "stig_show_report.py").write_bytes(sys.stdin.buffer.read())
+                    (root / "tasks").mkdir()
+                    (root / "tasks" / "main.yml").write_text("---\n[]\n", encoding="utf-8")
+                except Exception:
+                    rmtree(root)
+                    raise
+                print(root)
+            stdin: "{{ _stig_report_source }}"
           vars:
-            ansible_connection: local
-            ansible_python_interpreter: "{{ ansible_playbook_python }}"
-            ansible_become: false
+            <<: &stig_report_local_connection
+              ansible_connection: local
+              ansible_python_interpreter: "{{ ansible_playbook_python }}"
+              ansible_become: false
+            _stig_report_source: !unsafe |
+              """Display the grouped STIG report on the Ansible controller."""
+
+              import os
+              import re
+
+              from ansible import constants as config
+              from ansible.plugins.action import ActionBase
+              from ansible.utils import color
+
+
+              PALETTE = {'fixed': '92', 'satisfied': '94', 'skipped': '90',
+                         'review': '1;33', 'planned': '95'}
+              TOTAL_STYLES = {'Fixed': PALETTE['fixed'], 'Already satisfied': PALETTE['satisfied'],
+                              'Skipped': PALETTE['skipped'], 'Needs review': PALETTE['review'],
+                              'Would change': PALETTE['planned'], 'Total': '1'}
+              HOST_HEADINGS = ('Targets with results', 'No matching RHEL 8 checklist',
+                               'No completed results', 'Reboot activation completed',
+                               'Would need a reboot', 'Reboot pending')
+              CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+
+              def mark(text, style):
+                  return '\033[' + style + 'm' + text + '\033[0m' if style and text else text
+
+
+              def format_line(line, bucket, preview):
+                  if line == 'Per-IP totals':
+                      return '\n' + mark(line, '1')
+                  if line.startswith(('STIG summary', 'Checklist preview')):
+                      return mark(line, '1')
+                  finding = re.match(r'^(\s*)(V-[0-9]+)(.*)$', line)
+                  if finding:
+                      indent, rule_id, rest = finding.groups()
+                      addresses, separator, result = rest.partition(' — ')
+                      if separator and not preview:
+                          status, divider, description = result.partition(' - ')
+                          return (indent + mark(rule_id, '1') + mark(addresses, '96') + separator
+                                  + mark(status, PALETTE.get(bucket)) + divider + description)
+                      return indent + mark(rule_id, '1') + rest
+                  label, separator, totals = line.partition(' — ')
+                  if preview:
+                      if label.startswith(('No selected Open findings', 'No matching checklist')):
+                          return mark(label, PALETTE['review']) + separator + mark(totals, '96')
+                      return mark(line, '96')
+                  if separator and totals.startswith(('Fixed:', 'No totals')):
+                      fields = [mark(field, TOTAL_STYLES.get(field.split(':', 1)[0], PALETTE['review']))
+                                for field in totals.split(' | ')]
+                      return mark(label, '96') + separator + ' | '.join(fields)
+                  checklist = re.match(r'^(Checklist )(\[.*?\])( — .*)$', line)
+                  if checklist:
+                      return checklist[1] + mark(checklist[2], '96') + checklist[3]
+                  heading, separator, targets = line.partition(': ')
+                  if separator and heading in HOST_HEADINGS:
+                      style = '1' if heading in ('Targets with results', 'Reboot activation completed') else PALETTE['review']
+                      return mark(heading, style) + separator + mark(targets, '96')
+                  return line
+
+
+              class ActionModule(ActionBase):
+                  _requires_connection = False
+                  _supports_check_mode = True
+
+                  def run(self, tmp=None, task_vars=None):
+                      result = super().run(tmp, task_vars)
+                      report = self._task.args['report']
+                      lines = [CONTROLS.sub(' ', line) for line in report['lines']]
+                      result.update(changed=False, msg=lines)
+
+                      if config.DEFAULT_STDOUT_CALLBACK not in ('default', 'ansible.builtin.default'):
+                          # Structured stdout callbacks get a normal result event.
+                          result['_ansible_verbose_always'] = True
+                          return result
+
+                      # The default callback should print its normal one-line task status.
+                      # Other callbacks can still consume the plain report in the result.
+                      result['_ansible_verbose_override'] = True
+                      plain = '\n' + '\n'.join(lines) + '\n'
+                      no_color = os.environ.get('ANSIBLE_NOCOLOR', '').strip().lower() in ('1', 'true', 'yes', 'on')
+                      use_color = (self._task.args['use_color'] and color.ANSIBLE_COLOR
+                                   and not (no_color or config.ANSIBLE_NOCOLOR or os.environ.get('NO_COLOR')))
+                      if use_color:
+                          outcomes = report.get('outcomes', {})
+                          preview = report.get('preview', False)
+                          colored = [format_line(line, outcomes.get(str(index)), preview)
+                                     for index, line in enumerate(lines)]
+                          self._display.display('\n' + '\n'.join(colored) + '\n', screen_only=True)
+                          if config.DEFAULT_LOG_PATH:
+                              self._display.display(plain, log_only=True)
+                      else:
+                          self._display.display(plain)
+                      return result
           delegate_to: localhost
           become: false
           check_mode: false
           changed_when: false
-          failed_when: false
           run_once: true
-          register: _stig_terminal_result
-          when:
-            - stig_color_output | default(true) | bool
-            - not lookup('ansible.builtin.env', 'NO_COLOR')
-            - lookup('ansible.builtin.env', 'ANSIBLE_NOCOLOR') | trim | lower not in ['1', 'true', 'yes', 'on']
+          register: _stig_report_role
           tags: [always]
 
-        - name: Print one STIG summary grouped by finding and outcome
-          ansible.builtin.debug:
-            msg: "{{ _stig_report.lines }}"
-          run_once: true
-          when: _stig_terminal_result.stdout | default('') != 'displayed'
+        - name: Display the report and clean up its controller files
           tags: [always]
+          block:
+            - name: Register the staged report display action
+              ansible.builtin.include_role:
+                name: "{{ _stig_report_role.stdout }}"
+                public: false
+              run_once: true
+
+            - name: "{{ _stig_report_task_name }}"
+              action: stig_show_report
+              args:
+                report: "{{ _stig_report }}"
+                use_color: "{{ stig_color_output | default(true) | bool }}"
+              vars:
+                ansible_connection: local
+                ansible_become: false
+              run_once: true
+              tags: [always]
+          always:
+            - name: Remove the temporary report display from the controller
+              ansible.builtin.file:
+                path: "{{ _stig_report_role.stdout }}"
+                state: absent
+              vars: *stig_report_local_connection
+              delegate_to: localhost
+              become: false
+              check_mode: false
+              changed_when: false
+              run_once: true
+
 
 - name: Preview checklist selections on the controller
   hosts: "{{ (stig_targets | default('all')) if stig_ckl_preview | default(false) | bool else 'all:!all' }}"
@@ -6441,15 +6470,8 @@
         _stig_report:
           lines: "{{ _stig_preview_result.stdout | from_json }}"
           preview: true
-      block:
-        - *stig_terminal_report
-
-        - name: Show checklist preview
-          ansible.builtin.debug:
-            msg: "{{ _stig_report.lines }}"
-          run_once: true
-          when: _stig_terminal_result.stdout | default('') != 'displayed'
-          tags: [always]
+        _stig_report_task_name: Show checklist preview
+      block: *stig_display_report
 
     - name: Report checklist selection errors
       ansible.builtin.fail:
