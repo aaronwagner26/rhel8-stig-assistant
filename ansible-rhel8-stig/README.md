@@ -58,7 +58,7 @@ To exclude individual findings, pass a comma-separated list such as `--skip-tags
 
 ## Read the final STIG summary
 
-Each summary line lists a finding, the IPs that share an outcome, and that outcome. A finding selected on only some hosts shows the other hosts' skip reason on a separate line. The report includes unmatched checklist targets, explicit skips, items held for review, and pending or completed reboot activation. Findings disabled or outside checklist selection on every host are omitted by default. Add `-e '{"stig_summary_show_unselected":true}'` to include them and show checklist filenames and selection modes.
+Each summary line lists a finding, the IPs that share an outcome, the outcome, and a short finding title. For example, `V-230224 [192.0.2.10, 192.0.2.11] — Manual remediation - Disk Encryption for Data at Rest`. Additional remediation details follow the title. Open findings outside the playbook use the checklist's rule title when available and consistent. A finding selected on only some hosts shows the other hosts' skip reason on a separate line. The report includes unmatched checklist targets, explicit skips, items held for review, and pending or completed reboot activation. Findings disabled or outside checklist selection on every host are omitted by default. Add `-e '{"stig_summary_show_unselected":true}'` to include them and show checklist filenames and selection modes.
 
 Ansible still prints its own `PLAY RECAP`. If a fatal error stops the rollout before the final report, use the failing task and `PLAY RECAP`. To hide messages for skipped tasks with Ansible's default callback, prefix the run command with `ANSIBLE_DISPLAY_SKIPPED_HOSTS=false`.
 

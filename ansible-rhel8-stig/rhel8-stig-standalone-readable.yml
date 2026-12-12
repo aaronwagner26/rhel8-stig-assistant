@@ -3480,16 +3480,26 @@
                            for value in values)
 
 
-            def record(rows, ident, status):
+            def display_title(value):
+                if not isinstance(value, str) or any(marker in value for marker in ("{{", "{%", "{#")):
+                    return ""
+                title = " ".join("".join(char if char.isprintable() else " " for char in value).split())
+                if len(title) > 120:
+                    return title[:117].rstrip() + "..."
+                return title
+
+
+            def record(rows, ident, status, title):
                 ident = string(ident).upper()
                 if not FINDING.fullmatch(ident):
                     raise ValueError("A RHEL 8 checklist row is missing its V-number. Re-export with rule IDs.")
                 state = re.sub(r"[\s_-]+", "", string(status).lower())
                 if state not in STATUSES:
                     raise ValueError("Missing or unrecognized status for {}. Re-export with statuses.".format(ident))
-                if ident in rows and rows[ident] != state:
+                previous_state, previous_title = rows.get(ident, (state, ""))
+                if previous_state != state:
                     raise ValueError("Conflicting checklist statuses for {}.".format(ident))
-                rows[ident] = state
+                rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""))
 
 
             def numbered_fields(elements, name_path, value_path):
@@ -3538,7 +3548,7 @@
                         if known_benchmark or string(fields.get("rule_ver")).upper().startswith("RHEL-08-"):
                             if folder and len(vuln.findall("STATUS")) > 1:
                                 raise ValueError("A RHEL 8 checklist row has duplicate status fields.")
-                            record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"))
+                            record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"), fields.get("rule_title"))
                 return rows
 
 
@@ -3628,7 +3638,7 @@
                             raise ValueError("Invalid CKLB rule.")
                         if known_benchmark or cklb_rhel_rule(rule, folder):
                             require_unique(rule)
-                            record(rows, rule.get("group_id"), rule.get("status"))
+                            record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"))
                 return rows
 
 
@@ -3759,8 +3769,9 @@
 
 
             def finding_selection(rows, configured, auto_enable, approved):
-                opened = {ident for ident, state in rows.items() if state == "open"}
-                supported_open = opened & configured.keys()
+                opened = {ident: title for ident, (state, title) in rows.items() if state == "open"}
+                supported_open = opened.keys() & configured.keys()
+                unsupported_open = sorted(opened.keys() - configured.keys())
                 selected = supported_open if auto_enable else {
                     ident for ident in supported_open if configured[ident] or ident in approved
                 }
@@ -3769,8 +3780,9 @@
                     "enabled": {ident: ident in selected for ident in configured},
                     "selected": sorted(selected),
                     "held_for_review": sorted(supported_open - selected),
-                    "unsupported_open": sorted(opened - configured.keys()),
-                    "status_counts": dict(Counter(rows.values())),
+                    "unsupported_open": unsupported_open,
+                    "unsupported_open_titles": {ident: opened[ident] for ident in unsupported_open if opened[ident]},
+                    "status_counts": dict(Counter(state for state, _ in rows.values())),
                 }
 
 
@@ -5026,6 +5038,71 @@
   strategy: linear
   gather_facts: false
   become: false
+  vars:
+    # Short labels match the Finding column of FINDINGS.md.
+    _stig_finding_titles:
+      V-230224: "Disk Encryption for Data at Rest"
+      V-244541: "Reject null passwords in password-auth"
+      V-268322: "Reject null passwords in system-auth"
+      V-230251: "Restrict SSH server MACs"
+      V-230252: "Restrict SSH server ciphers"
+      V-230264: "Verify signatures of packages from repositories"
+      V-272482: "Restrict SSH client MACs"
+      V-272483: "Restrict SSH client ciphers"
+      V-288829: "Use approved OpenSSL cryptography"
+      V-230329: "Disable unattended graphical logon"
+      V-230530: "Disable the graphical Ctrl-Alt-Delete binding"
+      V-230233: "Set sufficient shadow password hashing rounds"
+      V-230279: "Clear freed memory"
+      V-230301: "Apply nodev to non-root local partitions"
+      V-230479: "Offload audit records"
+      V-230503: "Disable USB mass storage"
+      V-244546: "Enforce an application allowlist with final deny-all"
+      V-257258: "End idle user sessions on RHEL 8.7 or newer"
+      V-272484: "Elevate sudo into the approved SELinux context"
+      V-274877: "Audit privileged cron changes"
+      V-279929: "Exit idle interactive command shells"
+      V-230287: "Restrict SSH private host key permissions"
+      V-230376: "Limit smart-card cached authentication to one day"
+      V-244528: "Disable unapproved SSH GSSAPI authentication"
+      V-244533: "Enable pam_faillock in system-auth"
+      V-244534: "Enable pam_faillock in password-auth"
+      V-230271: "Require a password for privilege escalation"
+      V-230229: "Validate PKI certificate chains"
+      V-230274: "Check MFA certificate revocation status"
+      V-230372: "Use smart-card MFA for interactive accounts"
+      V-230471: "Restrict who can change audit policy"
+      V-230484: "Synchronize against approved time sources"
+      V-230504: "Use firewall deny-by-default with exceptions"
+      V-251713: "Enable the password complexity module in system-auth"
+      V-288831: "Audit successful and unsuccessful useradd usage"
+      V-230327: "Ensure local files have valid group owners"
+      V-244544: "Run a host firewall"
+      V-230326: "Ensure local files have valid user owners"
+      V-250317: "Disable IPv4 forwarding unless a router"
+      V-230243: "Set the sticky bit on public directories"
+      V-244531: "Restrict interactive home directory contents to 0750 or less"
+      V-230257: "Prevent group or world writes to system commands"
+      V-244545: "Enable fapolicyd"
+      V-230302: "Prevent execution on filesystems containing user homes"
+      V-230316: "Configure redundant DNS resolvers"
+      V-230318: "Use approved owners for world-writable directories"
+      V-230319: "Use approved groups for world-writable directories"
+      V-230322: "Group-own each local interactive home by the owner's primary group"
+      V-230351: "Lock the session when the smart card is removed"
+      V-230492: "Prevent packages from being installed from EPEL"
+      V-230560: "Keep iprutils only where mission essential"
+      V-230561: "Keep tuned only where mission essential"
+      V-244519: "Show the required graphical login banner"
+      V-244532: "Group-own local interactive home contents by groups the owner belongs to"
+      V-244536: "Hide the user list at graphical login"
+      V-251718: "Use a text default target unless graphical boot is approved"
+      V-230494: "Disable ATM"
+      V-230495: "Disable CAN"
+      V-230496: "Disable SCTP"
+      V-230497: "Disable TIPC"
+      V-230498: "Disable cramfs mounts"
+      V-230499: "Disable IEEE 1394 FireWire"
   tasks:
     - name: Print one STIG summary grouped by finding and outcome
       ansible.builtin.debug:
@@ -5083,7 +5160,7 @@
             {%- set _ = report.lines.append('No completed results: ' ~ (report.incomplete | join(', '))) -%}
           {%- endif -%}
           {%- for id in report.ids | unique | sort -%}
-            {%- set finding = namespace(groups={}, relevant=false) -%}
+            {%- set finding = namespace(groups={}, relevant=false, checklist_titles=[]) -%}
             {%- for target in report.targets -%}
               {%- if id in target.results -%}
                 {%- set outcome = target.results[id] -%}
@@ -5095,6 +5172,10 @@
                 {%- set outcome = 'Held for review by checklist selection policy' -%}
               {%- elif id in target.checklist.get('unsupported_open', []) -%}
                 {%- set outcome = 'Open checklist finding outside this playbook' -%}
+                {%- set title = target.checklist.get('unsupported_open_titles', {}).get(id) -%}
+                {%- if title and title not in finding.checklist_titles -%}
+                  {%- set _ = finding.checklist_titles.append(title) -%}
+                {%- endif -%}
               {%- else -%}
                 {%- set outcome = none -%}
               {%- endif -%}
@@ -5107,7 +5188,13 @@
             {%- endfor -%}
             {%- if finding.relevant or stig_summary_show_unselected | default(false) | bool -%}
               {%- set report.findings_shown = true -%}
+              {%- set title = _stig_finding_titles.get(id) or
+                    (finding.checklist_titles[0] if finding.checklist_titles | length == 1 else '') -%}
               {%- for message, labels in finding.groups.items() -%}
+                {%- if title -%}
+                  {%- set status, separator, details = message.partition('. ') -%}
+                  {%- set message = status.rstrip('.') ~ ' - ' ~ title ~ (' — ' ~ details if separator else '') -%}
+                {%- endif -%}
                 {%- set _ = report.lines.append(id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
               {%- endfor -%}
             {%- endif -%}

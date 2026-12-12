@@ -31,16 +31,26 @@ def rhel8_benchmark(*values):
                for value in values)
 
 
-def record(rows, ident, status):
+def display_title(value):
+    if not isinstance(value, str) or any(marker in value for marker in ("{{", "{%", "{#")):
+        return ""
+    title = " ".join("".join(char if char.isprintable() else " " for char in value).split())
+    if len(title) > 120:
+        return title[:117].rstrip() + "..."
+    return title
+
+
+def record(rows, ident, status, title):
     ident = string(ident).upper()
     if not FINDING.fullmatch(ident):
         raise ValueError("A RHEL 8 checklist row is missing its V-number. Re-export with rule IDs.")
     state = re.sub(r"[\s_-]+", "", string(status).lower())
     if state not in STATUSES:
         raise ValueError("Missing or unrecognized status for {}. Re-export with statuses.".format(ident))
-    if ident in rows and rows[ident] != state:
+    previous_state, previous_title = rows.get(ident, (state, ""))
+    if previous_state != state:
         raise ValueError("Conflicting checklist statuses for {}.".format(ident))
-    rows[ident] = state
+    rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""))
 
 
 def numbered_fields(elements, name_path, value_path):
@@ -89,7 +99,7 @@ def ckl_rows(root, folder=False):
             if known_benchmark or string(fields.get("rule_ver")).upper().startswith("RHEL-08-"):
                 if folder and len(vuln.findall("STATUS")) > 1:
                     raise ValueError("A RHEL 8 checklist row has duplicate status fields.")
-                record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"))
+                record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"), fields.get("rule_title"))
     return rows
 
 
@@ -179,7 +189,7 @@ def cklb_rows(data, folder=False):
                 raise ValueError("Invalid CKLB rule.")
             if known_benchmark or cklb_rhel_rule(rule, folder):
                 require_unique(rule)
-                record(rows, rule.get("group_id"), rule.get("status"))
+                record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"))
     return rows
 
 
@@ -310,8 +320,9 @@ def asset_rank(asset_ips, asset_names, target):
 
 
 def finding_selection(rows, configured, auto_enable, approved):
-    opened = {ident for ident, state in rows.items() if state == "open"}
-    supported_open = opened & configured.keys()
+    opened = {ident: title for ident, (state, title) in rows.items() if state == "open"}
+    supported_open = opened.keys() & configured.keys()
+    unsupported_open = sorted(opened.keys() - configured.keys())
     selected = supported_open if auto_enable else {
         ident for ident in supported_open if configured[ident] or ident in approved
     }
@@ -320,8 +331,9 @@ def finding_selection(rows, configured, auto_enable, approved):
         "enabled": {ident: ident in selected for ident in configured},
         "selected": sorted(selected),
         "held_for_review": sorted(supported_open - selected),
-        "unsupported_open": sorted(opened - configured.keys()),
-        "status_counts": dict(Counter(rows.values())),
+        "unsupported_open": unsupported_open,
+        "unsupported_open_titles": {ident: opened[ident] for ident in unsupported_open if opened[ident]},
+        "status_counts": dict(Counter(state for state, _ in rows.values())),
     }
 
 

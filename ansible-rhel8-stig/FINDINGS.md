@@ -6,7 +6,7 @@
 
 | STIG ID | Finding | Default | What the playbook does or what you need |
 | --- | --- | --- | --- |
-| V-230224 | Encryption of local data at rest | Off | Reports a manual item. Document LUKS coverage and approved hypervisor, array, or data-level encryption. Schedule migration and test recovery for uncovered partitions. |
+| V-230224 | Disk Encryption for Data at Rest | Off | Reports a manual item. Document LUKS coverage and approved hypervisor, array, or data-level encryption. Schedule migration and test recovery for uncovered partitions. |
 | V-244541 | Reject null passwords in password-auth | Off | Uses the active authselect profile's supported `without-nullok` feature. Enable together with V-268322 to permit changing both stacks. |
 | V-268322 | Reject null passwords in system-auth | Off | Uses the same authselect feature. Review custom templates when the feature is absent or ineffective. |
 | V-230251 | Restrict SSH server MACs | Off | Inspects the server policy and effective settings. May apply the vendor FIPS crypto policy after review. Check independent SSH access. |
