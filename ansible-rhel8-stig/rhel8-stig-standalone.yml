@@ -1734,7 +1734,9 @@
                                     pending=[], activated=[], folder={}, findings_shown=false) -%}
           {%- set status_labels = {'fixed': 'Fixed', 'satisfied': 'Already satisfied',
                 'skipped': 'Skipped', 'review': 'Needs review', 'planned': 'Would change'} -%}
-          {%- set _ = report.lines.append('STIG summary (check mode)' if ansible_check_mode else 'STIG summary') -%}
+          {%- set _ = report.lines.extend([
+                'STIG summary (check mode)' if ansible_check_mode else 'STIG summary',
+                '', 'Targets', '-------']) -%}
           {%- for host in ansible_play_hosts_all -%}
             {%- set target = hostvars[host] -%}
             {%- set endpoint = target.ansible_host | default(host, true) | string -%}
@@ -1787,6 +1789,7 @@
           {%- if report.incomplete -%}
             {%- set _ = report.lines.append('No completed results: ' ~ (report.incomplete | join(', '))) -%}
           {%- endif -%}
+          {%- set _ = report.lines.extend(['', 'Findings', '--------']) -%}
           {%- for id in report.ids | unique | sort -%}
             {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[]) -%}
             {%- for target in report.targets -%}
@@ -1843,12 +1846,18 @@
                   {%- set status, separator, details = message.partition('. ') -%}
                   {%- set message = status.rstrip('.') ~ ' - ' ~ title ~ (' — ' ~ details if separator else '') -%}
                 {%- endif -%}
-                {%- set _ = report.lines.append(id ~ ' [' ~ (labels | join(', ')) ~ '] — [' ~ category ~ '] ' ~ message) -%}
+                {%- set status_prefix = '%-19s' | format('[' ~ category ~ ']') -%}
+                {%- set _ = report.lines.append(status_prefix ~ ' ' ~ id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
               {%- endfor -%}
             {%- endif -%}
           {%- endfor -%}
-          {%- if report.targets and not report.findings_shown -%}
-            {%- set _ = report.lines.append('No findings selected, held for review, or explicitly skipped.') -%}
+          {%- if not report.findings_shown -%}
+            {%- set message = 'No findings selected, held for review, or explicitly skipped.' if report.targets
+                  else 'No findings available for the targeted hosts.' -%}
+            {%- set _ = report.lines.append(message) -%}
+          {%- endif -%}
+          {%- if report.activated or report.pending -%}
+            {%- set _ = report.lines.extend(['', 'Reboot status', '-------------']) -%}
           {%- endif -%}
           {%- if report.activated -%}
             {%- set _ = report.lines.append('Reboot activation completed: ' ~ (report.activated | join(', '))) -%}
@@ -1856,13 +1865,16 @@
           {%- if report.pending -%}
             {%- set _ = report.lines.append(('Would need a reboot: ' if ansible_check_mode else 'Reboot pending: ') ~ (report.pending | join(', '))) -%}
           {%- endif -%}
-          {%- set _ = report.lines.append('Per-IP totals') -%}
+          {%- set _ = report.lines.extend(['', 'Per-IP totals', '-------------']) -%}
           {%- for target in report.targets -%}
             {%- set counts = target.totals -%}
-            {%- set _ = report.lines.append(target.label ~ ' — Fixed: ' ~ counts.fixed ~
-                  (' | Would change: ' ~ counts.planned if ansible_check_mode else '') ~
-                  ' | Already satisfied: ' ~ counts.satisfied ~ ' | Skipped: ' ~ counts.skipped ~
-                  ' | Needs review: ' ~ counts.review ~ ' | Total: ' ~ (target.scope | length)) -%}
+            {%- set totals = ['[Fixed: ' ~ counts.fixed ~ ']'] -%}
+            {%- if ansible_check_mode -%}
+              {%- set _ = totals.append('[Would change: ' ~ counts.planned ~ ']') -%}
+            {%- endif -%}
+            {%- set _ = totals.extend(['[Already satisfied: ' ~ counts.satisfied ~ ']', '[Skipped: ' ~ counts.skipped ~ ']',
+                  '[Needs review: ' ~ counts.review ~ ']', '[Total: ' ~ (target.scope | length) ~ ']']) -%}
+            {%- set _ = report.lines.append(target.label ~ ' — ' ~ (totals | join(' '))) -%}
           {%- endfor -%}
           {%- for label in report.unmatched -%}
             {%- set _ = report.lines.append(label ~ ' — No totals (no matching RHEL 8 checklist)') -%}
@@ -1901,15 +1913,16 @@
                 mode: '0644'
                 content: |
                   syntax "stig-report" "(^|/)(stig-report|stig-check|stig-preview)\.txt$"
-                  color brightwhite "^(STIG summary.*|Checklist preview.*|Per-IP totals)$"
+                  color brightwhite "^(STIG summary.*|Checklist preview.*|Targets|Findings|Reboot status|Per-IP totals|-+)$"
                   color brightcyan "(^|[^[:alnum:].])([0-9]{1,3}\.){3}[0-9]{1,3}([^[:alnum:].]|$)"
                   color brightcyan "([[:xdigit:]]{1,4}:){7}[[:xdigit:]]{1,4}|(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})::(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})(%[[:alnum:]_.-]+)?"
                   color brightwhite "V-[0-9]{6}"
-                  color brightgreen "\[Fixed\]|Fixed: [0-9]+"
-                  color brightblue "\[Already satisfied\]|Already satisfied: [0-9]+"
-                  color white "\[Skipped\]|Skipped: [0-9]+"
-                  color brightyellow "\[Needs review\]|Needs review: [0-9]+|^No (matching .*checklist|completed results|selected Open findings)"
-                  color brightmagenta "\[Would change\]|Would change: [0-9]+"
+                  color brightblue "\[Fixed\]|\[?Fixed: [0-9]+\]?"
+                  color brightgreen "\[Already satisfied\]|\[?Already satisfied: [0-9]+\]?|^Reboot activation completed:"
+                  color white "\[Skipped\]|\[?Skipped: [0-9]+\]?|\[Mixed outcomes\]"
+                  color brightyellow "\[Needs review\]|\[?Needs review: [0-9]+\]?|^Reboot pending:|^No (matching .*checklist|completed results|selected Open findings)"
+                  color brightmagenta "\[Would change\]|\[?Would change: [0-9]+\]?|^Would need a reboot:"
+                  color brightwhite "\[?Total: [0-9]+\]?"
 
             - name: Write the plain-text STIG results
               no_log: true
