@@ -29,6 +29,7 @@
       tags: [always]
 
     - name: Initialize per-host findings and restart state
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: {}
         stig_reboot_required: false
@@ -84,29 +85,6 @@
       ansible.builtin.import_tasks: tasks/reboot.yml
       tags: [always]
 
-    - name: Show every visible finding and its status for this host
-      ansible.builtin.debug:
-        msg: >-
-          {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
-          'Enabled but not processed (check tags or prerequisites)' if item.value
-          else 'Skipped by run options' if item.key in stig_skipped_by_operator
-          else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
-          else 'Outside Open checklist selection' if stig_ckl_result is defined
-          else 'Skipped by switch') }}
-      loop: "{{ stig_run_enabled | dict2items }}"
-      loop_control:
-        label: "{{ item.key }}"
-      tags: [always]
-
-    - name: Show pending reboot
-      ansible.builtin.debug:
-        msg: >-
-          A reboot is pending for changes or staged configuration.
-          {{ 'Check mode previews the pending reboot.' if ansible_check_mode
-             else 'Reboot decisions are handled after remediation finishes.' }}
-      when: stig_reboot_required | bool
-      tags: [always]
-
     - name: Queue the target for the end-of-run reboot decision
       when: stig_reboot_required | bool and not ansible_check_mode
       tags: [always]
@@ -123,6 +101,11 @@
           ansible.builtin.group_by:
             key: _rhel8_stig_pending_reboots
           changed_when: false
+
+    - name: Mark this target as finished for the final report
+      ansible.builtin.set_fact:
+        _stig_remediation_complete: true
+      tags: [always]
 
 - name: Confirm pending host reboots
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
@@ -159,15 +142,6 @@
         - not ansible_check_mode
       tags: [always]
 
-    - name: Report reboots left pending
-      ansible.builtin.debug:
-        msg: Reboot deferred. The pending reboot will be detected again on the next run.
-      when:
-        - _stig_reboot_queued | default(false) | bool
-        - not (_stig_reboot_confirmed | default(false) | bool)
-        - not ansible_check_mode
-      tags: [always]
-
 - name: Reboot approved hosts one at a time
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
   strategy: linear
@@ -199,3 +173,111 @@
           ansible.builtin.file:
             path: /var/lib/rhel8-stig/reboot-pending
             state: absent
+
+        - name: Record completed reboot activation for the final report
+          ansible.builtin.set_fact:
+            _stig_reboot_complete: true
+
+- name: Summarize STIG results across the targeted hosts
+  hosts: rhel8
+  strategy: linear
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Print one STIG summary grouped by finding and outcome
+      ansible.builtin.debug:
+        msg: |-
+          {%- set report = namespace(targets=[], ids=[], lines=[], unmatched=[], incomplete=[],
+                                    pending=[], activated=[], folder={}, findings_shown=false) -%}
+          {%- set _ = report.lines.append('STIG summary (check mode)' if ansible_check_mode else 'STIG summary') -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set target = hostvars[host] -%}
+            {%- set endpoint = target.ansible_host | default(host, true) | string -%}
+            {%- set label = endpoint if endpoint == host else endpoint ~ ' (' ~ host ~ ')' -%}
+            {%- set checklist = target.stig_ckl_result | default({}) -%}
+            {%- if checklist.folder_summary is defined -%}
+              {%- set report.folder = checklist.folder_summary -%}
+            {%- endif -%}
+            {%- if not checklist.get('matched', true) -%}
+              {%- set _ = report.unmatched.append(label) -%}
+            {%- elif not target._stig_remediation_complete | default(false) | bool -%}
+              {%- set _ = report.incomplete.append(label) -%}
+            {%- else -%}
+              {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
+                    'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
+                    'checklist': checklist}) -%}
+              {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- if checklist and stig_summary_show_unselected | default(false) | bool -%}
+                {%- set _ = report.lines.append('Checklist [' ~ label ~ '] — ' ~
+                      checklist.get('checklist_file', 'Explicit checklist assignment') ~ ' (' ~ checklist.selection_mode ~ ')') -%}
+              {%- endif -%}
+              {%- if target._stig_reboot_complete | default(false) | bool -%}
+                {%- set _ = report.activated.append(label) -%}
+              {%- elif target.stig_reboot_required | bool -%}
+                {%- set _ = report.pending.append(label) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets -%}
+            {%- set _ = report.lines.append('Targets with results: ' ~ (report.targets | map(attribute='label') | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.folder -%}
+            {%- set counts = [] -%}
+            {%- for key, value in report.folder | dictsort -%}
+              {%- if value is number -%}
+                {%- set _ = counts.append((key | replace('_', ' ')) ~ '=' ~ value) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set _ = report.lines.append('Checklist folder: ' ~ (counts | join(', '))) -%}
+            {%- if report.folder.malformed_file_samples | default([]) -%}
+              {%- set _ = report.lines.append('Malformed checklist samples: ' ~ (report.folder.malformed_file_samples | join(', '))) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if report.unmatched -%}
+            {%- set _ = report.lines.append('No matching RHEL 8 checklist: ' ~ (report.unmatched | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.incomplete -%}
+            {%- set _ = report.lines.append('No completed results: ' ~ (report.incomplete | join(', '))) -%}
+          {%- endif -%}
+          {%- for id in report.ids | unique | sort -%}
+            {%- set finding = namespace(groups={}, relevant=false) -%}
+            {%- for target in report.targets -%}
+              {%- if id in target.results -%}
+                {%- set outcome = target.results[id] -%}
+              {%- elif target.switches.get(id, false) -%}
+                {%- set outcome = 'Enabled but not processed (check tags or prerequisites)' -%}
+              {%- elif id in target.skipped -%}
+                {%- set outcome = 'Skipped by run options' -%}
+              {%- elif id in target.checklist.get('held_for_review', []) -%}
+                {%- set outcome = 'Held for review by checklist selection policy' -%}
+              {%- elif id in target.checklist.get('unsupported_open', []) -%}
+                {%- set outcome = 'Open checklist finding outside this playbook' -%}
+              {%- else -%}
+                {%- set outcome = none -%}
+              {%- endif -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none -%}
+              {%- if id in target.switches or outcome is not none -%}
+                {%- set message = outcome if outcome is not none
+                      else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
+                {%- set _ = finding.groups.update({message: finding.groups.get(message, []) + [target.label]}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- if finding.relevant or stig_summary_show_unselected | default(false) | bool -%}
+              {%- set report.findings_shown = true -%}
+              {%- for message, labels in finding.groups.items() -%}
+                {%- set _ = report.lines.append(id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
+              {%- endfor -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets and not report.findings_shown -%}
+            {%- set _ = report.lines.append('No findings selected, held for review, or explicitly skipped.') -%}
+          {%- endif -%}
+          {%- if report.activated -%}
+            {%- set _ = report.lines.append('Reboot activation completed: ' ~ (report.activated | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.pending -%}
+            {%- set _ = report.lines.append(('Would need a reboot: ' if ansible_check_mode else 'Reboot pending: ') ~ (report.pending | join(', '))) -%}
+          {%- endif -%}
+          {{- report.lines -}}
+      run_once: true
+      tags: [always]

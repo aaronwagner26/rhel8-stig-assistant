@@ -10,17 +10,20 @@
     graphical_target_exception: "{{ stig_graphical_target_exception | default(false) | bool }}"
     login_banner: "{{ stig_gnome_login_banner | default('') }}"
   register: stig_additional_system_results
-  loop:
-    - { id: V-230351, action: smartcard_lock }
-    - { id: V-230492, action: epel }
-    - { id: V-230560, action: iprutils }
-    - { id: V-230561, action: tuned }
-    - { id: V-244519, action: banner }
-    - { id: V-244536, action: user_list }
-    - { id: V-251718, action: boot_target }
+  vars:
+    _stig_system_actions:
+      - { id: V-230351, action: smartcard_lock }
+      - { id: V-230492, action: epel }
+      - { id: V-230560, action: iprutils }
+      - { id: V-230561, action: tuned }
+      - { id: V-244519, action: banner }
+      - { id: V-244536, action: user_list }
+      - { id: V-251718, action: boot_target }
+    _stig_selected_system_ids: >-
+      {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+  loop: "{{ _stig_system_actions | selectattr('id', 'in', _stig_selected_system_ids) | list }}"
   loop_control:
     label: "{{ item.id }}"
-  when: stig_run_enabled[item.id] | bool
 
 - name: Queue dconf compilation for the selected GNOME findings
   ansible.builtin.debug:
@@ -30,18 +33,20 @@
   when: stig_additional_system_results.results | selectattr('compile_dconf', 'defined') | selectattr('compile_dconf') | list | length > 0
 
 - name: Record desktop and package finding results
+  vars:
+    _stig_system_processed: "{{ stig_additional_system_results.results | selectattr('result', 'defined') | list }}"
+  no_log: true
   ansible.builtin.set_fact:
-    stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
-    stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
-  loop: "{{ stig_additional_system_results.results }}"
-  loop_control:
-    label: "{{ item.item.id }}"
-  when: not item.skipped | default(false)
+    stig_status: >-
+      {{ stig_status | combine(dict(_stig_system_processed | map(attribute='item.id') |
+         zip(_stig_system_processed | map(attribute='result')))) }}
+    stig_reboot_required: >-
+      {{ stig_reboot_required | bool or _stig_system_processed | selectattr('reboot_required') | list | length > 0 }}
+  when: _stig_system_processed | length > 0
 
 - name: List desktop and package configuration backups
   ansible.builtin.debug:
     var: item.backup_files
-  loop: "{{ stig_additional_system_results.results }}"
+  loop: "{{ stig_additional_system_results.results | selectattr('backup_files', 'defined') | selectattr('backup_files') | list }}"
   loop_control:
     label: "{{ item.item.id }}"
-  when: item.backup_files | default([]) | length > 0

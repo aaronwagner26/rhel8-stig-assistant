@@ -11,6 +11,7 @@
       register: stig_audit_rules
 
     - name: Record audit rule results
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
         stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
@@ -24,6 +25,7 @@
       register: stig_audit_files
 
     - name: Record audit configuration permission results
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
 
@@ -41,5 +43,6 @@
       register: stig_audit_forwarding
 
     - name: Record the audit forwarding result
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"

@@ -8,32 +8,37 @@
     repo_files: "{{ stig_repo_files }}"
     cloud_exception: "{{ stig_logind_cloud_exception }}"
   register: stig_platform_results
-  loop:
-    - { id: V-230264, action: repositories }
-    - { id: V-230329, action: gdm }
-    - { id: V-230233, action: shadow }
-    - { id: V-230279, action: kernel }
-    - { id: V-279929, action: tmout }
+  vars:
+    _stig_platform_actions:
+      - { id: V-230264, action: repositories }
+      - { id: V-230329, action: gdm }
+      - { id: V-230233, action: shadow }
+      - { id: V-230279, action: kernel }
+      - { id: V-279929, action: tmout }
+    _stig_selected_platform_ids: >-
+      {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+  loop: "{{ _stig_platform_actions | selectattr('id', 'in', _stig_selected_platform_ids) | list }}"
   loop_control:
     label: "{{ item.id }}"
-  when: stig_run_enabled[item.id] | bool
 
 - name: Record platform results
+  vars:
+    _stig_platform_processed: "{{ stig_platform_results.results | selectattr('result', 'defined') | list }}"
+  no_log: true
   ansible.builtin.set_fact:
-    stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
-    stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
-  loop: "{{ stig_platform_results.results }}"
-  loop_control:
-    label: "{{ item.item.id }}"
-  when: not item.skipped | default(false)
+    stig_status: >-
+      {{ stig_status | combine(dict(_stig_platform_processed | map(attribute='item.id') |
+         zip(_stig_platform_processed | map(attribute='result')))) }}
+    stig_reboot_required: >-
+      {{ stig_reboot_required | bool or _stig_platform_processed | selectattr('reboot_required') | list | length > 0 }}
+  when: _stig_platform_processed | length > 0
 
 - name: List platform configuration backups
   ansible.builtin.debug:
     var: item.backup_files
-  loop: "{{ stig_platform_results.results }}"
+  loop: "{{ stig_platform_results.results | selectattr('backup_files', 'defined') | selectattr('backup_files') | list }}"
   loop_control:
     label: "{{ item.item.id }}"
-  when: item.backup_files | default([]) | length > 0
 
 - name: Disable the GNOME Ctrl-Alt-Delete logout binding
   when: stig_run_enabled['V-230530'] | bool
@@ -47,6 +52,7 @@
       notify: Compile dconf databases
 
     - name: Record the GNOME key binding result
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
 
@@ -63,5 +69,6 @@
       notify: Restart systemd-logind
 
     - name: Record the logind result
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"

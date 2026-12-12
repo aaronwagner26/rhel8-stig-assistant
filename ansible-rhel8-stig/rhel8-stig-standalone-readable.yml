@@ -195,32 +195,37 @@
             repo_files: "{{ stig_repo_files }}"
             cloud_exception: "{{ stig_logind_cloud_exception }}"
           register: stig_platform_results
-          loop:
-            - { id: V-230264, action: repositories }
-            - { id: V-230329, action: gdm }
-            - { id: V-230233, action: shadow }
-            - { id: V-230279, action: kernel }
-            - { id: V-279929, action: tmout }
+          vars:
+            _stig_platform_actions:
+              - { id: V-230264, action: repositories }
+              - { id: V-230329, action: gdm }
+              - { id: V-230233, action: shadow }
+              - { id: V-230279, action: kernel }
+              - { id: V-279929, action: tmout }
+            _stig_selected_platform_ids: >-
+              {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+          loop: "{{ _stig_platform_actions | selectattr('id', 'in', _stig_selected_platform_ids) | list }}"
           loop_control:
             label: "{{ item.id }}"
-          when: stig_run_enabled[item.id] | bool
 
         - name: Record platform results
+          vars:
+            _stig_platform_processed: "{{ stig_platform_results.results | selectattr('result', 'defined') | list }}"
+          no_log: true
           ansible.builtin.set_fact:
-            stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
-            stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
-          loop: "{{ stig_platform_results.results }}"
-          loop_control:
-            label: "{{ item.item.id }}"
-          when: not item.skipped | default(false)
+            stig_status: >-
+              {{ stig_status | combine(dict(_stig_platform_processed | map(attribute='item.id') |
+                 zip(_stig_platform_processed | map(attribute='result')))) }}
+            stig_reboot_required: >-
+              {{ stig_reboot_required | bool or _stig_platform_processed | selectattr('reboot_required') | list | length > 0 }}
+          when: _stig_platform_processed | length > 0
 
         - name: List platform configuration backups
           ansible.builtin.debug:
             var: item.backup_files
-          loop: "{{ stig_platform_results.results }}"
+          loop: "{{ stig_platform_results.results | selectattr('backup_files', 'defined') | selectattr('backup_files') | list }}"
           loop_control:
             label: "{{ item.item.id }}"
-          when: item.backup_files | default([]) | length > 0
 
         - name: Disable the GNOME Ctrl-Alt-Delete logout binding
           when: stig_run_enabled['V-230530'] | bool
@@ -235,6 +240,7 @@
               notify: Compile dconf databases
 
             - name: Record the GNOME key binding result
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
 
@@ -252,6 +258,7 @@
               notify: Restart systemd-logind
 
             - name: Record the logind result
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"
 
@@ -271,6 +278,7 @@
               register: stig_audit_rules
 
             - name: Record audit rule results
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
                 stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
@@ -285,6 +293,7 @@
               register: stig_audit_files
 
             - name: Record audit configuration permission results
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
 
@@ -303,6 +312,7 @@
               register: stig_audit_forwarding
 
             - name: Record the audit forwarding result
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"
 
@@ -310,6 +320,7 @@
       tags: [storage]
       block:
         - name: Report disk encryption evidence required for V-230224
+          no_log: true
           ansible.builtin.set_fact:
             stig_status: >-
               {{ stig_status | combine({'V-230224': 'Manual remediation. Review LUKS coverage and approved hypervisor, array, or data-level encryption evidence. Plan any conversion with verified backups, console access, and a recovery procedure.'}) }}
@@ -362,16 +373,20 @@
                 and (stig_storage_execution.stdout | from_json).changed
 
             - name: Decode storage results
+              no_log: true
               ansible.builtin.set_fact:
                 stig_storage_result: "{{ stig_storage_execution.stdout | from_json }}"
 
             - name: Record per-control storage results and bounded samples
+              no_log: true
               ansible.builtin.set_fact:
-                stig_status: "{{ stig_status | combine({storage_control.key: storage_control.value.status ~ '. ' ~ (storage_control.value.detail | to_json) ~ ((' Backup: ' ~ storage_control.value.backup) if (storage_control.value.backup | default('')) else '')}) }}"
-              loop: "{{ stig_storage_result.controls | dict2items }}"
-              loop_control:
-                loop_var: storage_control
-                label: "{{ storage_control.key }}"
+                stig_status: |-
+                  {%- set findings = {} -%}
+                  {%- for id, control in stig_storage_result.controls.items() -%}
+                    {%- set backup = ' Backup: ' ~ control.backup if control.backup | default('') else '' -%}
+                    {%- set _ = findings.update({id: control.status ~ '. ' ~ (control.detail | to_json) ~ backup}) -%}
+                  {%- endfor -%}
+                  {{- stig_status | combine(findings) -}}
 
             - name: Record storage changes pending boot activation
               ansible.builtin.set_fact:
@@ -404,6 +419,7 @@
           tags: [network]
 
         - name: Record network findings and crypto activation state
+          no_log: true
           ansible.builtin.set_fact:
             stig_status: "{{ stig_status | combine(stig_network_result.status) }}"
             stig_reboot_required: >-
@@ -434,16 +450,9 @@
               register: stig_fapolicyd_result
 
             - name: Record fapolicyd results
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
-
-            - name: Report any fapolicyd preflight or activation failure
-              ansible.builtin.debug:
-                msg: "{{ item.key }} — {{ item.value }}"
-              loop: "{{ stig_fapolicyd_result.result | dict2items }}"
-              loop_control:
-                label: "{{ item.key }}"
-              when: item.value.startswith('Review required.')
 
     - name: Apply selected identity controls
       tags: [auth]
@@ -484,6 +493,7 @@
               register: stig_sssd_ca_install
 
             - name: Record the trust bundle result
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: >-
                   {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
@@ -491,10 +501,12 @@
                      'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
           rescue:
             - name: Report a failed trust bundle change
+              no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230229': 'Review: approved PEM was not deployed; inspect the failed copy/validation'}) }}"
 
         - name: Record missing PKI provisioning inputs
+          no_log: true
           ansible.builtin.set_fact:
             stig_status: >-
               {{ stig_status | combine({'V-230229': 'Review: supply an approved PEM and use a local SSSD PKI directory and destination. For a managed symlink, update its upstream trust source. Document alternate MFA if approved.'}) }}
@@ -528,6 +540,7 @@
             (stig_run_enabled['V-230271'] | bool) or (stig_run_enabled['V-272484'] | bool)
 
         - name: Record authentication verification results
+          no_log: true
           ansible.builtin.set_fact:
             stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
           when: stig_auth_result.stdout is defined
@@ -547,17 +560,20 @@
             graphical_target_exception: "{{ stig_graphical_target_exception | default(false) | bool }}"
             login_banner: "{{ stig_gnome_login_banner | default('') }}"
           register: stig_additional_system_results
-          loop:
-            - { id: V-230351, action: smartcard_lock }
-            - { id: V-230492, action: epel }
-            - { id: V-230560, action: iprutils }
-            - { id: V-230561, action: tuned }
-            - { id: V-244519, action: banner }
-            - { id: V-244536, action: user_list }
-            - { id: V-251718, action: boot_target }
+          vars:
+            _stig_system_actions:
+              - { id: V-230351, action: smartcard_lock }
+              - { id: V-230492, action: epel }
+              - { id: V-230560, action: iprutils }
+              - { id: V-230561, action: tuned }
+              - { id: V-244519, action: banner }
+              - { id: V-244536, action: user_list }
+              - { id: V-251718, action: boot_target }
+            _stig_selected_system_ids: >-
+              {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
+          loop: "{{ _stig_system_actions | selectattr('id', 'in', _stig_selected_system_ids) | list }}"
           loop_control:
             label: "{{ item.id }}"
-          when: stig_run_enabled[item.id] | bool
 
         - name: Queue dconf compilation for the selected GNOME findings
           ansible.builtin.debug:
@@ -567,21 +583,23 @@
           when: stig_additional_system_results.results | selectattr('compile_dconf', 'defined') | selectattr('compile_dconf') | list | length > 0
 
         - name: Record desktop and package finding results
+          vars:
+            _stig_system_processed: "{{ stig_additional_system_results.results | selectattr('result', 'defined') | list }}"
+          no_log: true
           ansible.builtin.set_fact:
-            stig_status: "{{ stig_status | combine({item.item.id: item.result}) }}"
-            stig_reboot_required: "{{ (stig_reboot_required | bool) or (item.reboot_required | bool) }}"
-          loop: "{{ stig_additional_system_results.results }}"
-          loop_control:
-            label: "{{ item.item.id }}"
-          when: not item.skipped | default(false)
+            stig_status: >-
+              {{ stig_status | combine(dict(_stig_system_processed | map(attribute='item.id') |
+                 zip(_stig_system_processed | map(attribute='result')))) }}
+            stig_reboot_required: >-
+              {{ stig_reboot_required | bool or _stig_system_processed | selectattr('reboot_required') | list | length > 0 }}
+          when: _stig_system_processed | length > 0
 
         - name: List desktop and package configuration backups
           ansible.builtin.debug:
             var: item.backup_files
-          loop: "{{ stig_additional_system_results.results }}"
+          loop: "{{ stig_additional_system_results.results | selectattr('backup_files', 'defined') | selectattr('backup_files') | list }}"
           loop_control:
             label: "{{ item.item.id }}"
-          when: item.backup_files | default([]) | length > 0
 
   handlers:
     - name: Restart systemd-logind
@@ -657,29 +675,6 @@
             - stig_reboot_marker.stat.isreg | default(false)
             - not ansible_check_mode
 
-    - name: Show every visible finding and its status for this host
-      ansible.builtin.debug:
-        msg: >-
-          {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
-          'Enabled but not processed (check tags or prerequisites)' if item.value
-          else 'Skipped by run options' if item.key in stig_skipped_by_operator
-          else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
-          else 'Outside Open checklist selection' if stig_ckl_result is defined
-          else 'Skipped by switch') }}
-      loop: "{{ stig_run_enabled | dict2items }}"
-      loop_control:
-        label: "{{ item.key }}"
-      tags: [always]
-
-    - name: Show pending reboot
-      ansible.builtin.debug:
-        msg: >-
-          A reboot is pending for changes or staged configuration.
-          {{ 'Check mode previews the pending reboot.' if ansible_check_mode
-             else 'Reboot decisions are handled after remediation finishes.' }}
-      when: stig_reboot_required | bool
-      tags: [always]
-
     - name: Queue the target for the end-of-run reboot decision
       when: stig_reboot_required | bool and not ansible_check_mode
       tags: [always]
@@ -696,6 +691,11 @@
           ansible.builtin.group_by:
             key: _rhel8_stig_pending_reboots
           changed_when: false
+
+    - name: Mark this target as finished for the final report
+      ansible.builtin.set_fact:
+        _stig_remediation_complete: true
+      tags: [always]
 
     - name: Remove the temporary role from the Ansible controller after the last target
       ansible.builtin.file:
@@ -4805,13 +4805,17 @@
       tags: [always]
       block:
         - name: Identify the endpoints of all targeted inventory hosts
+          no_log: true
           ansible.builtin.set_fact:
-            _stig_ckl_endpoints: >-
-              {{ _stig_ckl_endpoints | default({}) |
-                 combine({item: hostvars[item].ansible_host | default(item) | string}) }}
-          loop: "{{ ansible_play_hosts_all }}"
+            _stig_ckl_endpoints: |-
+              {%- set endpoints = {} -%}
+              {%- for host in ansible_play_hosts_all -%}
+                {%- set _ = endpoints.update({host: hostvars[host].ansible_host | default(host) | string}) -%}
+              {%- endfor -%}
+              {{- endpoints -}}
 
         - name: Read the checklists locally and compute the switches for each target
+          no_log: true
           ansible.builtin.command:
             argv:
               - "{{ ansible_playbook_python }}"
@@ -4856,6 +4860,7 @@
             msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}"
 
     - name: Set the effective finding switches for this host
+      no_log: true
       ansible.builtin.set_fact:
         stig_run_enabled: "{{ stig_enabled }}"
       when: not _stig_ckl_requested
@@ -4866,23 +4871,13 @@
       tags: [always]
       block:
         - name: Read the computed selection for this inventory host
+          no_log: true
           ansible.builtin.set_fact:
             stig_ckl_result: "{{ (hostvars[ansible_play_hosts_all[0]]._stig_ckl_selection.stdout | from_json)[inventory_hostname] }}"
-
-        - name: Report the checklist folder summary
-          ansible.builtin.debug:
-            var: stig_ckl_result.folder_summary
-          when:
-            - inventory_hostname == ansible_play_hosts_all[0]
-            - stig_ckl_result.folder_summary is defined
 
         - name: Skip targets without a matching RHEL 8 checklist
           when: not (stig_ckl_result.matched | default(true) | bool)
           block:
-            - name: Explain why this host is skipped
-              ansible.builtin.debug:
-                msg: No matching RHEL 8 checklist was found in the supplied folder. Skipping this inventory host.
-
             - name: Remove the staged standalone role when the final target is unmatched
               ansible.builtin.file:
                 path: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
@@ -4903,6 +4898,7 @@
               ansible.builtin.meta: end_host
 
         - name: Set the effective finding switches from the checklist
+          no_log: true
           ansible.builtin.set_fact:
             stig_run_enabled: "{{ stig_ckl_result.enabled }}"
 
@@ -4920,24 +4916,12 @@
       tags: [always]
 
     - name: Apply excluded findings to the effective switches
+      no_log: true
       ansible.builtin.set_fact:
         stig_run_enabled: >-
           {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
               zip([false] * (stig_skipped_by_operator | length)))) }}
       when: stig_skipped_by_operator | length > 0
-      tags: [always]
-
-    - name: Report findings selected and held for review
-      ansible.builtin.debug:
-        msg:
-          checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
-          checklist_file: "{{ stig_ckl_result.checklist_file | default('Explicit checklist assignment') }}"
-          selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
-          open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
-          open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
-          open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
-          checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
-      when: stig_ckl_result is defined
       tags: [always]
 
     - name: Register the staged Ansible module library
@@ -4960,6 +4944,7 @@
       tags: [always]
 
     - name: Initialize per-host findings and restart state
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: {}
         stig_reboot_required: false
@@ -5000,15 +4985,6 @@
         - not ansible_check_mode
       tags: [always]
 
-    - name: Report reboots left pending
-      ansible.builtin.debug:
-        msg: Reboot deferred. The pending reboot will be detected again on the next run.
-      when:
-        - _stig_reboot_queued | default(false) | bool
-        - not (_stig_reboot_confirmed | default(false) | bool)
-        - not ansible_check_mode
-      tags: [always]
-
 - name: Reboot approved hosts one at a time
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
   strategy: linear
@@ -5040,3 +5016,111 @@
           ansible.builtin.file:
             path: /var/lib/rhel8-stig/reboot-pending
             state: absent
+
+        - name: Record completed reboot activation for the final report
+          ansible.builtin.set_fact:
+            _stig_reboot_complete: true
+
+- name: Summarize STIG results across the targeted hosts
+  hosts: "{{ stig_targets | default('all') }}"
+  strategy: linear
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Print one STIG summary grouped by finding and outcome
+      ansible.builtin.debug:
+        msg: |-
+          {%- set report = namespace(targets=[], ids=[], lines=[], unmatched=[], incomplete=[],
+                                    pending=[], activated=[], folder={}, findings_shown=false) -%}
+          {%- set _ = report.lines.append('STIG summary (check mode)' if ansible_check_mode else 'STIG summary') -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set target = hostvars[host] -%}
+            {%- set endpoint = target.ansible_host | default(host, true) | string -%}
+            {%- set label = endpoint if endpoint == host else endpoint ~ ' (' ~ host ~ ')' -%}
+            {%- set checklist = target.stig_ckl_result | default({}) -%}
+            {%- if checklist.folder_summary is defined -%}
+              {%- set report.folder = checklist.folder_summary -%}
+            {%- endif -%}
+            {%- if not checklist.get('matched', true) -%}
+              {%- set _ = report.unmatched.append(label) -%}
+            {%- elif not target._stig_remediation_complete | default(false) | bool -%}
+              {%- set _ = report.incomplete.append(label) -%}
+            {%- else -%}
+              {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
+                    'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
+                    'checklist': checklist}) -%}
+              {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- if checklist and stig_summary_show_unselected | default(false) | bool -%}
+                {%- set _ = report.lines.append('Checklist [' ~ label ~ '] — ' ~
+                      checklist.get('checklist_file', 'Explicit checklist assignment') ~ ' (' ~ checklist.selection_mode ~ ')') -%}
+              {%- endif -%}
+              {%- if target._stig_reboot_complete | default(false) | bool -%}
+                {%- set _ = report.activated.append(label) -%}
+              {%- elif target.stig_reboot_required | bool -%}
+                {%- set _ = report.pending.append(label) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets -%}
+            {%- set _ = report.lines.append('Targets with results: ' ~ (report.targets | map(attribute='label') | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.folder -%}
+            {%- set counts = [] -%}
+            {%- for key, value in report.folder | dictsort -%}
+              {%- if value is number -%}
+                {%- set _ = counts.append((key | replace('_', ' ')) ~ '=' ~ value) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set _ = report.lines.append('Checklist folder: ' ~ (counts | join(', '))) -%}
+            {%- if report.folder.malformed_file_samples | default([]) -%}
+              {%- set _ = report.lines.append('Malformed checklist samples: ' ~ (report.folder.malformed_file_samples | join(', '))) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if report.unmatched -%}
+            {%- set _ = report.lines.append('No matching RHEL 8 checklist: ' ~ (report.unmatched | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.incomplete -%}
+            {%- set _ = report.lines.append('No completed results: ' ~ (report.incomplete | join(', '))) -%}
+          {%- endif -%}
+          {%- for id in report.ids | unique | sort -%}
+            {%- set finding = namespace(groups={}, relevant=false) -%}
+            {%- for target in report.targets -%}
+              {%- if id in target.results -%}
+                {%- set outcome = target.results[id] -%}
+              {%- elif target.switches.get(id, false) -%}
+                {%- set outcome = 'Enabled but not processed (check tags or prerequisites)' -%}
+              {%- elif id in target.skipped -%}
+                {%- set outcome = 'Skipped by run options' -%}
+              {%- elif id in target.checklist.get('held_for_review', []) -%}
+                {%- set outcome = 'Held for review by checklist selection policy' -%}
+              {%- elif id in target.checklist.get('unsupported_open', []) -%}
+                {%- set outcome = 'Open checklist finding outside this playbook' -%}
+              {%- else -%}
+                {%- set outcome = none -%}
+              {%- endif -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none -%}
+              {%- if id in target.switches or outcome is not none -%}
+                {%- set message = outcome if outcome is not none
+                      else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
+                {%- set _ = finding.groups.update({message: finding.groups.get(message, []) + [target.label]}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- if finding.relevant or stig_summary_show_unselected | default(false) | bool -%}
+              {%- set report.findings_shown = true -%}
+              {%- for message, labels in finding.groups.items() -%}
+                {%- set _ = report.lines.append(id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
+              {%- endfor -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets and not report.findings_shown -%}
+            {%- set _ = report.lines.append('No findings selected, held for review, or explicitly skipped.') -%}
+          {%- endif -%}
+          {%- if report.activated -%}
+            {%- set _ = report.lines.append('Reboot activation completed: ' ~ (report.activated | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.pending -%}
+            {%- set _ = report.lines.append(('Would need a reboot: ' if ansible_check_mode else 'Reboot pending: ') ~ (report.pending | join(', '))) -%}
+          {%- endif -%}
+          {{- report.lines -}}
+      run_once: true
+      tags: [always]

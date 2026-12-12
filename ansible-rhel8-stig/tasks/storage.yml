@@ -1,5 +1,6 @@
 ---
 - name: Report disk encryption evidence required for V-230224
+  no_log: true
   ansible.builtin.set_fact:
     stig_status: >-
       {{ stig_status | combine({'V-230224': 'Manual remediation. Review LUKS coverage and approved hypervisor, array, or data-level encryption evidence. Plan any conversion with verified backups, console access, and a recovery procedure.'}) }}
@@ -52,16 +53,20 @@
         and (stig_storage_execution.stdout | from_json).changed
 
     - name: Decode storage results
+      no_log: true
       ansible.builtin.set_fact:
         stig_storage_result: "{{ stig_storage_execution.stdout | from_json }}"
 
     - name: Record per-control storage results and bounded samples
+      no_log: true
       ansible.builtin.set_fact:
-        stig_status: "{{ stig_status | combine({storage_control.key: storage_control.value.status ~ '. ' ~ (storage_control.value.detail | to_json) ~ ((' Backup: ' ~ storage_control.value.backup) if (storage_control.value.backup | default('')) else '')}) }}"
-      loop: "{{ stig_storage_result.controls | dict2items }}"
-      loop_control:
-        loop_var: storage_control
-        label: "{{ storage_control.key }}"
+        stig_status: |-
+          {%- set findings = {} -%}
+          {%- for id, control in stig_storage_result.controls.items() -%}
+            {%- set backup = ' Backup: ' ~ control.backup if control.backup | default('') else '' -%}
+            {%- set _ = findings.update({id: control.status ~ '. ' ~ (control.detail | to_json) ~ backup}) -%}
+          {%- endfor -%}
+          {{- stig_status | combine(findings) -}}
 
     - name: Record storage changes pending boot activation
       ansible.builtin.set_fact:

@@ -35,6 +35,7 @@
       register: stig_sssd_ca_install
 
     - name: Record the trust bundle result
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: >-
           {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
@@ -42,10 +43,12 @@
              'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
   rescue:
     - name: Report a failed trust bundle change
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230229': 'Review: approved PEM was not deployed; inspect the failed copy/validation'}) }}"
 
 - name: Record missing PKI provisioning inputs
+  no_log: true
   ansible.builtin.set_fact:
     stig_status: >-
       {{ stig_status | combine({'V-230229': 'Review: supply an approved PEM and use a local SSSD PKI directory and destination. For a managed symlink, update its upstream trust source. Document alternate MFA if approved.'}) }}
@@ -79,6 +82,7 @@
     (stig_run_enabled['V-230271'] | bool) or (stig_run_enabled['V-272484'] | bool)
 
 - name: Record authentication verification results
+  no_log: true
   ansible.builtin.set_fact:
     stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
   when: stig_auth_result.stdout is defined

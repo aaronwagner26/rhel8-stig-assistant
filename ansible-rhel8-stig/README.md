@@ -1,6 +1,6 @@
 # RHEL 8 STIG remediation
 
-This bundle covers 62 selected RHEL 8 STIG V2R9 findings. [FINDINGS.md](FINDINGS.md) lists each finding, its default, and the evidence or site input it needs. The playbook targets RHEL 8 over SSH and processes one host at a time. It reports results per IP.
+This bundle covers 62 selected RHEL 8 STIG V2R9 findings. [FINDINGS.md](FINDINGS.md) lists each finding, its default, and the evidence or site input it needs. The playbook targets RHEL 8 over SSH and processes one host at a time. The final STIG summary groups IPs with matching outcomes.
 
 ## Run from the Ansible server
 
@@ -48,13 +48,19 @@ stig_ckl_files:
 
 Pass it with `-e @checklist-selection.yml`. With an explicit map, every targeted host needs an assigned checklist. Choose one of `stig_ckl_file`, `stig_ckl_files`, or `stig_ckl_dir` per run. Relative paths are resolved from the playbook's directory on the controller. The play validates each matched checklist before starting remediation. For an intentionally anonymous export with all asset identifiers blank, `stig_ckl_allow_unidentified: true` allows an explicitly assigned file. Keep the asset identifiers, STIG and finding IDs, and status fields when exporting. [DISA STIG Viewer and checklist tools](https://www.cyber.mil/stigs/srg-stig-tools)
 
-Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The preview reports the selection mode, selected IDs, and open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
+Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The end-of-run summary includes open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
 
 ## Skip network work or one finding
 
-Append `--skip-tags network` to your existing command to skip the network group, including SSH server and client policy, crypto policy, time, DNS, firewall, forwarding, and the six protocol or module controls. If your runner exposes extra vars, set `stig_skip_network: true` or pass `-e '{"stig_skip_network":true}'` for the same exclusion. Checklist mode reports excluded Open findings under `open_findings_skipped_by_run_options`. The SSH private host-key permission check is a storage task. To skip it as well, use `--skip-tags network,V-230287`.
+Append `--skip-tags network` to your existing command to skip the network group, including SSH server and client policy, crypto policy, time, DNS, firewall, forwarding, and the six protocol or module controls. If your runner exposes extra vars, set `stig_skip_network: true` or pass `-e '{"stig_skip_network":true}'` for the same exclusion. The final summary marks those findings as `Skipped by run options`. The SSH private host-key permission check is a storage task. To skip it as well, use `--skip-tags network,V-230287`.
 
 To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over checklist selection. Leave the `always` tag available for initialization and checklist processing. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
+
+## Read the final STIG summary
+
+Each summary line lists a finding, the IPs that share an outcome, and that outcome. A finding selected on only some hosts shows the other hosts' skip reason on a separate line. The report includes unmatched checklist targets, explicit skips, items held for review, and pending or completed reboot activation. Findings disabled or outside checklist selection on every host are omitted by default. Add `-e '{"stig_summary_show_unselected":true}'` to include them and show checklist filenames and selection modes.
+
+Ansible still prints its own `PLAY RECAP`. If a fatal error stops the rollout before the final report, use the failing task and `PLAY RECAP`. To hide messages for skipped tasks with Ansible's default callback, prefix the run command with `ANSIBLE_DISPLAY_SKIPPED_HOSTS=false`.
 
 ## Troubleshoot fapolicyd activation
 

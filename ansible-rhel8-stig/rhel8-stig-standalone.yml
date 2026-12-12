@@ -213,7 +213,7 @@
                     rmtree(root)
                     raise
             print(root)
-          - e5882b3c032cc994c5b1be367976c8f1dace50ecdb712ff67a36cebdd9ca7ead
+          - 55289c7ee30779a35b7696225137b9cad47abf9e8195e7df6dd42e364f65563a
         stdin: "{{ _stig_role_payload }}"
       register: _stig_staged_role
       delegate_to: localhost
@@ -922,100 +922,103 @@
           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
-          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
+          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
       when: inventory_hostname == ansible_play_hosts_all[0]
       tags: [always]
 
@@ -1052,13 +1055,17 @@
       tags: [always]
       block:
         - name: Identify the endpoints of all targeted inventory hosts
+          no_log: true
           ansible.builtin.set_fact:
-            _stig_ckl_endpoints: >-
-              {{ _stig_ckl_endpoints | default({}) |
-                 combine({item: hostvars[item].ansible_host | default(item) | string}) }}
-          loop: "{{ ansible_play_hosts_all }}"
+            _stig_ckl_endpoints: |-
+              {%- set endpoints = {} -%}
+              {%- for host in ansible_play_hosts_all -%}
+                {%- set _ = endpoints.update({host: hostvars[host].ansible_host | default(host) | string}) -%}
+              {%- endfor -%}
+              {{- endpoints -}}
 
         - name: Read the checklists locally and compute the switches for each target
+          no_log: true
           ansible.builtin.command:
             argv:
               - "{{ ansible_playbook_python }}"
@@ -1103,6 +1110,7 @@
             msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}"
 
     - name: Set the effective finding switches for this host
+      no_log: true
       ansible.builtin.set_fact:
         stig_run_enabled: "{{ stig_enabled }}"
       when: not _stig_ckl_requested
@@ -1113,23 +1121,13 @@
       tags: [always]
       block:
         - name: Read the computed selection for this inventory host
+          no_log: true
           ansible.builtin.set_fact:
             stig_ckl_result: "{{ (hostvars[ansible_play_hosts_all[0]]._stig_ckl_selection.stdout | from_json)[inventory_hostname] }}"
-
-        - name: Report the checklist folder summary
-          ansible.builtin.debug:
-            var: stig_ckl_result.folder_summary
-          when:
-            - inventory_hostname == ansible_play_hosts_all[0]
-            - stig_ckl_result.folder_summary is defined
 
         - name: Skip targets without a matching RHEL 8 checklist
           when: not (stig_ckl_result.matched | default(true) | bool)
           block:
-            - name: Explain why this host is skipped
-              ansible.builtin.debug:
-                msg: No matching RHEL 8 checklist was found in the supplied folder. Skipping this inventory host.
-
             - name: Remove the staged standalone role when the final target is unmatched
               ansible.builtin.file:
                 path: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
@@ -1150,6 +1148,7 @@
               ansible.builtin.meta: end_host
 
         - name: Set the effective finding switches from the checklist
+          no_log: true
           ansible.builtin.set_fact:
             stig_run_enabled: "{{ stig_ckl_result.enabled }}"
 
@@ -1167,24 +1166,12 @@
       tags: [always]
 
     - name: Apply excluded findings to the effective switches
+      no_log: true
       ansible.builtin.set_fact:
         stig_run_enabled: >-
           {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
               zip([false] * (stig_skipped_by_operator | length)))) }}
       when: stig_skipped_by_operator | length > 0
-      tags: [always]
-
-    - name: Report findings selected and held for review
-      ansible.builtin.debug:
-        msg:
-          checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
-          checklist_file: "{{ stig_ckl_result.checklist_file | default('Explicit checklist assignment') }}"
-          selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
-          open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
-          open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
-          open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
-          checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
-      when: stig_ckl_result is defined
       tags: [always]
 
     - name: Gather facts for this target
@@ -1202,6 +1189,7 @@
       tags: [always]
 
     - name: Initialize per-host findings and restart state
+      no_log: true
       ansible.builtin.set_fact:
         stig_status: {}
         stig_reboot_required: false
@@ -1275,29 +1263,6 @@
             - stig_reboot_marker.stat.isreg | default(false)
             - not ansible_check_mode
 
-    - name: Show every visible finding and its status for this host
-      ansible.builtin.debug:
-        msg: >-
-          {{ item.key }} — {{ '[check mode] ' if ansible_check_mode else '' }}{{ stig_status.get(item.key,
-          'Enabled but not processed (check tags or prerequisites)' if item.value
-          else 'Skipped by run options' if item.key in stig_skipped_by_operator
-          else 'Held for review by checklist selection policy' if stig_ckl_result is defined and item.key in stig_ckl_result.held_for_review
-          else 'Outside Open checklist selection' if stig_ckl_result is defined
-          else 'Skipped by switch') }}
-      loop: "{{ stig_run_enabled | dict2items }}"
-      loop_control:
-        label: "{{ item.key }}"
-      tags: [always]
-
-    - name: Show pending reboot
-      ansible.builtin.debug:
-        msg: >-
-          A reboot is pending for changes or staged configuration.
-          {{ 'Check mode previews the pending reboot.' if ansible_check_mode
-             else 'Reboot decisions are handled after remediation finishes.' }}
-      when: stig_reboot_required | bool
-      tags: [always]
-
     - name: Queue the target for the end-of-run reboot decision
       when: stig_reboot_required | bool and not ansible_check_mode
       tags: [always]
@@ -1314,6 +1279,11 @@
           ansible.builtin.group_by:
             key: _rhel8_stig_pending_reboots
           changed_when: false
+
+    - name: Mark this target as finished for the final report
+      ansible.builtin.set_fact:
+        _stig_remediation_complete: true
+      tags: [always]
 
     - name: Remove the temporary role from the Ansible controller after the last target
       ansible.builtin.file:
@@ -1365,15 +1335,6 @@
         - not ansible_check_mode
       tags: [always]
 
-    - name: Report reboots left pending
-      ansible.builtin.debug:
-        msg: Reboot deferred. The pending reboot will be detected again on the next run.
-      when:
-        - _stig_reboot_queued | default(false) | bool
-        - not (_stig_reboot_confirmed | default(false) | bool)
-        - not ansible_check_mode
-      tags: [always]
-
 - name: Reboot approved hosts one at a time
   hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
   strategy: linear
@@ -1405,3 +1366,111 @@
           ansible.builtin.file:
             path: /var/lib/rhel8-stig/reboot-pending
             state: absent
+
+        - name: Record completed reboot activation for the final report
+          ansible.builtin.set_fact:
+            _stig_reboot_complete: true
+
+- name: Summarize STIG results across the targeted hosts
+  hosts: "{{ stig_targets | default('all') }}"
+  strategy: linear
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Print one STIG summary grouped by finding and outcome
+      ansible.builtin.debug:
+        msg: |-
+          {%- set report = namespace(targets=[], ids=[], lines=[], unmatched=[], incomplete=[],
+                                    pending=[], activated=[], folder={}, findings_shown=false) -%}
+          {%- set _ = report.lines.append('STIG summary (check mode)' if ansible_check_mode else 'STIG summary') -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set target = hostvars[host] -%}
+            {%- set endpoint = target.ansible_host | default(host, true) | string -%}
+            {%- set label = endpoint if endpoint == host else endpoint ~ ' (' ~ host ~ ')' -%}
+            {%- set checklist = target.stig_ckl_result | default({}) -%}
+            {%- if checklist.folder_summary is defined -%}
+              {%- set report.folder = checklist.folder_summary -%}
+            {%- endif -%}
+            {%- if not checklist.get('matched', true) -%}
+              {%- set _ = report.unmatched.append(label) -%}
+            {%- elif not target._stig_remediation_complete | default(false) | bool -%}
+              {%- set _ = report.incomplete.append(label) -%}
+            {%- else -%}
+              {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
+                    'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
+                    'checklist': checklist}) -%}
+              {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- if checklist and stig_summary_show_unselected | default(false) | bool -%}
+                {%- set _ = report.lines.append('Checklist [' ~ label ~ '] — ' ~
+                      checklist.get('checklist_file', 'Explicit checklist assignment') ~ ' (' ~ checklist.selection_mode ~ ')') -%}
+              {%- endif -%}
+              {%- if target._stig_reboot_complete | default(false) | bool -%}
+                {%- set _ = report.activated.append(label) -%}
+              {%- elif target.stig_reboot_required | bool -%}
+                {%- set _ = report.pending.append(label) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets -%}
+            {%- set _ = report.lines.append('Targets with results: ' ~ (report.targets | map(attribute='label') | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.folder -%}
+            {%- set counts = [] -%}
+            {%- for key, value in report.folder | dictsort -%}
+              {%- if value is number -%}
+                {%- set _ = counts.append((key | replace('_', ' ')) ~ '=' ~ value) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set _ = report.lines.append('Checklist folder: ' ~ (counts | join(', '))) -%}
+            {%- if report.folder.malformed_file_samples | default([]) -%}
+              {%- set _ = report.lines.append('Malformed checklist samples: ' ~ (report.folder.malformed_file_samples | join(', '))) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if report.unmatched -%}
+            {%- set _ = report.lines.append('No matching RHEL 8 checklist: ' ~ (report.unmatched | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.incomplete -%}
+            {%- set _ = report.lines.append('No completed results: ' ~ (report.incomplete | join(', '))) -%}
+          {%- endif -%}
+          {%- for id in report.ids | unique | sort -%}
+            {%- set finding = namespace(groups={}, relevant=false) -%}
+            {%- for target in report.targets -%}
+              {%- if id in target.results -%}
+                {%- set outcome = target.results[id] -%}
+              {%- elif target.switches.get(id, false) -%}
+                {%- set outcome = 'Enabled but not processed (check tags or prerequisites)' -%}
+              {%- elif id in target.skipped -%}
+                {%- set outcome = 'Skipped by run options' -%}
+              {%- elif id in target.checklist.get('held_for_review', []) -%}
+                {%- set outcome = 'Held for review by checklist selection policy' -%}
+              {%- elif id in target.checklist.get('unsupported_open', []) -%}
+                {%- set outcome = 'Open checklist finding outside this playbook' -%}
+              {%- else -%}
+                {%- set outcome = none -%}
+              {%- endif -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none -%}
+              {%- if id in target.switches or outcome is not none -%}
+                {%- set message = outcome if outcome is not none
+                      else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
+                {%- set _ = finding.groups.update({message: finding.groups.get(message, []) + [target.label]}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- if finding.relevant or stig_summary_show_unselected | default(false) | bool -%}
+              {%- set report.findings_shown = true -%}
+              {%- for message, labels in finding.groups.items() -%}
+                {%- set _ = report.lines.append(id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
+              {%- endfor -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if report.targets and not report.findings_shown -%}
+            {%- set _ = report.lines.append('No findings selected, held for review, or explicitly skipped.') -%}
+          {%- endif -%}
+          {%- if report.activated -%}
+            {%- set _ = report.lines.append('Reboot activation completed: ' ~ (report.activated | join(', '))) -%}
+          {%- endif -%}
+          {%- if report.pending -%}
+            {%- set _ = report.lines.append(('Would need a reboot: ' if ansible_check_mode else 'Reboot pending: ') ~ (report.pending | join(', '))) -%}
+          {%- endif -%}
+          {{- report.lines -}}
+      run_once: true
+      tags: [always]

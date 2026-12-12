@@ -32,13 +32,17 @@
   tags: [always]
   block:
     - name: Identify the endpoints of all targeted inventory hosts
+      no_log: true
       ansible.builtin.set_fact:
-        _stig_ckl_endpoints: >-
-          {{ _stig_ckl_endpoints | default({}) |
-             combine({item: hostvars[item].ansible_host | default(item) | string}) }}
-      loop: "{{ ansible_play_hosts_all }}"
+        _stig_ckl_endpoints: |-
+          {%- set endpoints = {} -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set _ = endpoints.update({host: hostvars[host].ansible_host | default(host) | string}) -%}
+          {%- endfor -%}
+          {{- endpoints -}}
 
     - name: Read the checklists locally and compute the switches for each target
+      no_log: true
       ansible.builtin.command:
         argv:
           - "{{ ansible_playbook_python }}"
@@ -83,6 +87,7 @@
         msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}"
 
 - name: Set the effective finding switches for this host
+  no_log: true
   ansible.builtin.set_fact:
     stig_run_enabled: "{{ stig_enabled }}"
   when: not _stig_ckl_requested
@@ -93,23 +98,13 @@
   tags: [always]
   block:
     - name: Read the computed selection for this inventory host
+      no_log: true
       ansible.builtin.set_fact:
         stig_ckl_result: "{{ (hostvars[ansible_play_hosts_all[0]]._stig_ckl_selection.stdout | from_json)[inventory_hostname] }}"
-
-    - name: Report the checklist folder summary
-      ansible.builtin.debug:
-        var: stig_ckl_result.folder_summary
-      when:
-        - inventory_hostname == ansible_play_hosts_all[0]
-        - stig_ckl_result.folder_summary is defined
 
     - name: Skip targets without a matching RHEL 8 checklist
       when: not (stig_ckl_result.matched | default(true) | bool)
       block:
-        - name: Explain why this host is skipped
-          ansible.builtin.debug:
-            msg: No matching RHEL 8 checklist was found in the supplied folder. Skipping this inventory host.
-
         - name: Remove the staged standalone role when the final target is unmatched
           ansible.builtin.file:
             path: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
@@ -130,6 +125,7 @@
           ansible.builtin.meta: end_host
 
     - name: Set the effective finding switches from the checklist
+      no_log: true
       ansible.builtin.set_fact:
         stig_run_enabled: "{{ stig_ckl_result.enabled }}"
 
@@ -147,22 +143,10 @@
   tags: [always]
 
 - name: Apply excluded findings to the effective switches
+  no_log: true
   ansible.builtin.set_fact:
     stig_run_enabled: >-
       {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
           zip([false] * (stig_skipped_by_operator | length)))) }}
   when: stig_skipped_by_operator | length > 0
-  tags: [always]
-
-- name: Report findings selected and held for review
-  ansible.builtin.debug:
-    msg:
-      checklist_selection_mode: "{{ stig_ckl_result.selection_mode }}"
-      checklist_file: "{{ stig_ckl_result.checklist_file | default('Explicit checklist assignment') }}"
-      selected_open_findings: "{{ stig_ckl_result.selected | difference(stig_skipped_by_operator) | sort }}"
-      open_findings_skipped_by_run_options: "{{ stig_skipped_by_operator }}"
-      open_findings_held_for_review: "{{ stig_ckl_result.held_for_review }}"
-      open_findings_outside_playbook: "{{ stig_ckl_result.unsupported_open }}"
-      checklist_status_counts: "{{ stig_ckl_result.status_counts }}"
-  when: stig_ckl_result is defined
   tags: [always]
