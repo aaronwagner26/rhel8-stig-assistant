@@ -471,8 +471,76 @@ def select(options):
     return result
 
 
+def preview_lines(selection, targets, preview):
+    run_tags = set(preview["run_tags"])
+    skip_tags = set(preview["skip_tags"])
+    skip_id_tags = {tag.upper() for tag in skip_tags}
+    skip_group_tags = {tag.lower() for tag in skip_tags}.intersection({"network", "fapolicyd"})
+    if preview["skip_network"]:
+        skip_group_tags.add("network")
+    allowed = {
+        ident for group, ids in preview["rule_groups"].items()
+        if (run_tags.intersection({"all", "tagged"}) or group in run_tags)
+        and group not in skip_tags and group not in skip_group_tags
+        and not skip_tags.intersection({"all", "tagged"})
+        for ident in ids if ident not in skip_id_tags
+    }
+    by_finding = defaultdict(list)
+    unmatched = []
+    empty = []
+    malformed = 0
+    for host, result in selection.items():
+        endpoint = targets[host]
+        label = endpoint if endpoint == host else "{} ({})".format(endpoint, host)
+        malformed = result.get("folder_summary", {}).get("malformed_files", malformed)
+        if not result.get("matched", True):
+            unmatched.append(label)
+            continue
+        selected = allowed.intersection(result["selected"])
+        if not selected:
+            empty.append(label)
+        for ident in selected:
+            by_finding[ident].append(label)
+
+    by_hosts = defaultdict(list)
+    for ident, hosts in sorted(by_finding.items()):
+        by_hosts[tuple(hosts)].append(ident)
+    lines = ["Checklist preview — selected Open findings"]
+    for hosts in sorted(by_hosts, key=lambda group: (-len(group), group)):
+        lines.append(", ".join(hosts))
+        lines.extend("  {}  {}".format(ident, preview["titles"][ident]) for ident in by_hosts[hosts])
+    if empty:
+        lines.append("No selected Open findings — " + ", ".join(empty))
+    if unmatched:
+        lines.append("No matching checklist — " + ", ".join(unmatched))
+    if malformed:
+        lines.append("Malformed checklist files skipped: {}".format(malformed))
+    return lines
+
+
+def validate_preview_inputs(options):
+    if not any(options.get(field) for field in ("single_file", "files", "folder")):
+        raise ValueError("Set stig_ckl_dir, stig_ckl_file or stig_ckl_files to preview checklist selections.")
+    files = options["files"]
+    configured = options["configured"]
+    if (not isinstance(options["single_file"], str) or not isinstance(options["folder"], str)
+            or not isinstance(files, dict) or any(not isinstance(path, str) for path in files.values())
+            or not isinstance(configured, dict) or any(not isinstance(value, bool) for value in configured.values())
+            or not isinstance(options["auto_enable_open"], bool) or not isinstance(options["allow_unidentified"], bool)):
+        raise ValueError("Use one checklist input mode and unquoted boolean flags.")
+    approved = options["approved"]
+    if not options["auto_enable_open"] and (not isinstance(approved, list)
+                                            or any(not isinstance(ident, str) for ident in approved)):
+        raise ValueError("Use a list of V-numbers in stig_ckl_approved_ids.")
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(select(json.load(sys.stdin, object_pairs_hook=unique_json_keys))))
+        options = json.load(sys.stdin, object_pairs_hook=unique_json_keys)
+        if "preview" in options:
+            validate_preview_inputs(options)
+            print(json.dumps(preview_lines(select(options), options["targets"], options["preview"])))
+        else:
+            print(json.dumps(select(options)))
     except (KeyError, OSError, ValueError, TypeError, RecursionError) as error:
         sys.exit("Checklist selection failed: {}".format(error))

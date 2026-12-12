@@ -188,3 +188,15 @@ stig_usbguard_activation_approved: false
 # Keep the actual UEFI boot password in an encrypted Ansible Vault variables file.
 stig_grub_password_reviewed: false
 stig_grub_password: ""
+
+# Task groups used to apply the same Ansible tag filtering in checklist previews.
+_stig_rule_groups:
+  platform: [V-230264, V-230329, V-230233, V-230279, V-279929, V-230530, V-257258, V-230234]
+  audit: [V-274877, V-288831, V-230471, V-230479]
+  storage: [V-230224, V-230301, V-230302, V-230503, V-230287, V-230326, V-230327, V-230243,
+            V-230318, V-230319, V-230322, V-244531, V-244532, V-230257, V-230306, V-230307, V-230308]
+  network: "{{ _stig_network_ids }}"
+  fapolicyd: [V-244545, V-244546]
+  auth: [V-230229, V-244541, V-268322, V-244533, V-244534, V-251713, V-230376,
+         V-230274, V-230372, V-230271, V-272484]
+  system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]

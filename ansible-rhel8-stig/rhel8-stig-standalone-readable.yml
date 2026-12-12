@@ -5,6 +5,7 @@
 # Inline IP: ansible-playbook -i 'TARGET_IP,' rhel8-stig-standalone-readable.yml --check
 # Add -e stig_ckl_file=/path/to/host.ckl to select Open findings for one host.
 # Add -e stig_ckl_dir=/path/to/checklists to match files against the inventory.
+# Add -e stig_ckl_preview=true to list selected Open findings without connecting.
 # Checklist mode automatically enables all supported Open findings by default.
 # Requires an Ansible controller with Python and a target Python supported by your ansible-core.
 # The tasks and handlers are standard YAML. Review the Python helpers at the end.
@@ -13,13 +14,13 @@
 # https://github.com/aaronwagner26/rhel8-stig-assistant/blob/main/ansible-rhel8-stig/FINDINGS.md
 ---
 - name: Remediate selected RHEL 8 STIG findings
-  hosts: "{{ stig_targets | default('all') }}"
+  hosts: "{{ 'all:!all' if stig_ckl_preview | default(false) | bool else (stig_targets | default('all')) }}"
   become: true
   gather_facts: false
   serial: 1
   any_errors_fatal: true
 
-  vars:
+  vars: &stig_standalone_vars
     # Default switches for runs without a checklist. Review the prerequisites before enabling a finding.
     stig_enabled:
       V-230224: false  # Encryption review only
@@ -209,6 +210,18 @@
     # Keep the actual UEFI boot password in an encrypted Ansible Vault variables file.
     stig_grub_password_reviewed: false
     stig_grub_password: ""
+
+    # Task groups used to apply the same Ansible tag filtering in checklist previews.
+    _stig_rule_groups:
+      platform: [V-230264, V-230329, V-230233, V-230279, V-279929, V-230530, V-257258, V-230234]
+      audit: [V-274877, V-288831, V-230471, V-230479]
+      storage: [V-230224, V-230301, V-230302, V-230503, V-230287, V-230326, V-230327, V-230243,
+                V-230318, V-230319, V-230322, V-244531, V-244532, V-230257, V-230306, V-230307, V-230308]
+      network: "{{ _stig_network_ids }}"
+      fapolicyd: [V-244545, V-244546]
+      auth: [V-230229, V-244541, V-268322, V-244533, V-244534, V-251713, V-230376,
+             V-230274, V-230372, V-230271, V-272484]
+      system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]
 
     _stig_staged_dir: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
 
@@ -4251,7 +4264,7 @@
 
             if __name__ == "__main__":
                 main(json.loads(sys.argv[1]))
-          files/checklist_select.py: !unsafe |
+          files/checklist_select.py: &stig_preview_selector !unsafe |
             #!/usr/bin/env python3
             """Select supported RHEL 8 findings from local STIG Viewer checklists."""
 
@@ -4725,9 +4738,77 @@
                 return result
 
 
+            def preview_lines(selection, targets, preview):
+                run_tags = set(preview["run_tags"])
+                skip_tags = set(preview["skip_tags"])
+                skip_id_tags = {tag.upper() for tag in skip_tags}
+                skip_group_tags = {tag.lower() for tag in skip_tags}.intersection({"network", "fapolicyd"})
+                if preview["skip_network"]:
+                    skip_group_tags.add("network")
+                allowed = {
+                    ident for group, ids in preview["rule_groups"].items()
+                    if (run_tags.intersection({"all", "tagged"}) or group in run_tags)
+                    and group not in skip_tags and group not in skip_group_tags
+                    and not skip_tags.intersection({"all", "tagged"})
+                    for ident in ids if ident not in skip_id_tags
+                }
+                by_finding = defaultdict(list)
+                unmatched = []
+                empty = []
+                malformed = 0
+                for host, result in selection.items():
+                    endpoint = targets[host]
+                    label = endpoint if endpoint == host else "{} ({})".format(endpoint, host)
+                    malformed = result.get("folder_summary", {}).get("malformed_files", malformed)
+                    if not result.get("matched", True):
+                        unmatched.append(label)
+                        continue
+                    selected = allowed.intersection(result["selected"])
+                    if not selected:
+                        empty.append(label)
+                    for ident in selected:
+                        by_finding[ident].append(label)
+
+                by_hosts = defaultdict(list)
+                for ident, hosts in sorted(by_finding.items()):
+                    by_hosts[tuple(hosts)].append(ident)
+                lines = ["Checklist preview — selected Open findings"]
+                for hosts in sorted(by_hosts, key=lambda group: (-len(group), group)):
+                    lines.append(", ".join(hosts))
+                    lines.extend("  {}  {}".format(ident, preview["titles"][ident]) for ident in by_hosts[hosts])
+                if empty:
+                    lines.append("No selected Open findings — " + ", ".join(empty))
+                if unmatched:
+                    lines.append("No matching checklist — " + ", ".join(unmatched))
+                if malformed:
+                    lines.append("Malformed checklist files skipped: {}".format(malformed))
+                return lines
+
+
+            def validate_preview_inputs(options):
+                if not any(options.get(field) for field in ("single_file", "files", "folder")):
+                    raise ValueError("Set stig_ckl_dir, stig_ckl_file or stig_ckl_files to preview checklist selections.")
+                files = options["files"]
+                configured = options["configured"]
+                if (not isinstance(options["single_file"], str) or not isinstance(options["folder"], str)
+                        or not isinstance(files, dict) or any(not isinstance(path, str) for path in files.values())
+                        or not isinstance(configured, dict) or any(not isinstance(value, bool) for value in configured.values())
+                        or not isinstance(options["auto_enable_open"], bool) or not isinstance(options["allow_unidentified"], bool)):
+                    raise ValueError("Use one checklist input mode and unquoted boolean flags.")
+                approved = options["approved"]
+                if not options["auto_enable_open"] and (not isinstance(approved, list)
+                                                        or any(not isinstance(ident, str) for ident in approved)):
+                    raise ValueError("Use a list of V-numbers in stig_ckl_approved_ids.")
+
+
             if __name__ == "__main__":
                 try:
-                    print(json.dumps(select(json.load(sys.stdin, object_pairs_hook=unique_json_keys))))
+                    options = json.load(sys.stdin, object_pairs_hook=unique_json_keys)
+                    if "preview" in options:
+                        validate_preview_inputs(options)
+                        print(json.dumps(preview_lines(select(options), options["targets"], options["preview"])))
+                    else:
+                        print(json.dumps(select(options)))
                 except (KeyError, OSError, ValueError, TypeError, RecursionError) as error:
                     sys.exit("Checklist selection failed: {}".format(error))
           files/storage_remediate.py: !unsafe |
@@ -5826,7 +5907,7 @@
       tags: [always]
 
 - name: Confirm pending host reboots
-  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') and not (stig_ckl_preview | default(false) | bool) else 'all:!all' }}"
   strategy: linear
   gather_facts: false
   become: false
@@ -5861,7 +5942,7 @@
       tags: [always]
 
 - name: Reboot approved hosts one at a time
-  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') and not (stig_ckl_preview | default(false) | bool) else 'all:!all' }}"
   strategy: linear
   gather_facts: false
   become: true
@@ -5897,13 +5978,13 @@
             _stig_reboot_complete: true
 
 - name: Summarize STIG results across the targeted hosts
-  hosts: "{{ stig_targets | default('all') }}"
+  hosts: "{{ 'all:!all' if stig_ckl_preview | default(false) | bool else (stig_targets | default('all')) }}"
   strategy: linear
   gather_facts: false
   become: false
   vars:
     # Short labels match the Finding column of FINDINGS.md.
-    _stig_finding_titles:
+    _stig_finding_titles: &stig_finding_titles
       V-230224: "Disk Encryption for Data at Rest"
       V-244541: "Reject null passwords in password-auth"
       V-268322: "Reject null passwords in system-auth"
@@ -6157,4 +6238,70 @@
           {%- endfor -%}
           {{- report.lines -}}
       run_once: true
+      tags: [always]
+
+- name: Preview checklist selections on the controller
+  hosts: "{{ (stig_targets | default('all')) if stig_ckl_preview | default(false) | bool else 'all:!all' }}"
+  gather_facts: false
+  become: false
+  strategy: linear
+  vars:
+    <<: *stig_standalone_vars
+    _stig_finding_titles: *stig_finding_titles
+  tasks:
+    - name: Read the selected checklists and format one preview
+      no_log: true
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - *stig_preview_selector
+        chdir: "{{ playbook_dir }}"
+        stdin: "{{ _stig_preview_payload | to_json }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      run_once: true
+      register: _stig_preview_result
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+        _stig_preview_endpoints: |-
+          {%- set endpoints = {} -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set _ = endpoints.update({host: hostvars[host].ansible_host | default(host) | string}) -%}
+          {%- endfor -%}
+          {{- endpoints -}}
+        _stig_preview_payload:
+          targets: "{{ _stig_preview_endpoints }}"
+          single_file: "{{ stig_ckl_file }}"
+          files: "{{ stig_ckl_files }}"
+          folder: "{{ stig_ckl_dir }}"
+          configured: "{{ stig_enabled }}"
+          approved: "{{ stig_ckl_approved_ids }}"
+          auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
+          allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
+          preview:
+            titles: "{{ _stig_finding_titles }}"
+            rule_groups: "{{ _stig_rule_groups }}"
+            skip_network: "{{ stig_skip_network | bool }}"
+            run_tags: "{{ ansible_run_tags }}"
+            skip_tags: "{{ ansible_skip_tags }}"
+      tags: [always]
+
+    - name: Show checklist preview
+      ansible.builtin.debug:
+        msg: "{{ _stig_preview_result.stdout | from_json }}"
+      run_once: true
+      when: _stig_preview_result.rc | default(1) == 0
+      tags: [always]
+
+    - name: Report checklist selection errors
+      ansible.builtin.fail:
+        msg: "{{ _stig_preview_result.stderr | default(_stig_preview_result.msg | default('Checklist preview failed.'), true) }}"
+      run_once: true
+      when: _stig_preview_result.rc | default(1) != 0
       tags: [always]

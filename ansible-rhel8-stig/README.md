@@ -50,6 +50,17 @@ Pass it with `-e @checklist-selection.yml`. With an explicit map, every targeted
 
 Checklist mode automatically turns on every supported Open finding for that host, including findings whose default switches are false. Each task still evaluates its prerequisites and reports when it needs site inputs or manual work. Missing, Not Reviewed, Not Applicable, and Not a Finding entries stay off. The end-of-run summary includes open IDs outside this playbook. To use the configured switches and approvals, set `stig_ckl_auto_enable_open: false` in a YAML extra-vars file or pass `-e '{"stig_ckl_auto_enable_open":false}'`. In that mode, an Open finding runs only when its configured switch is true or its ID appears in `stig_ckl_approved_ids`. The effective switches apply to that run. Keep real checklists private and use a fresh scan to record the post-remediation results.
 
+### Preview the checklist selection
+
+Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and print one compact list, with no remote connections. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
+
+```bash
+ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
+  -e stig_ckl_dir=/secure/checklists -e stig_ckl_preview=true
+```
+
+Each selected finding appears once, under the IPs that selected it. A target with no match or no selected findings is listed on a single status line. The preview shows which findings the remediation run would evaluate. Whether a finding changes depends on the host, its prerequisites, and any required approvals. Use `--check` on the regular remediation command for a host-level dry run.
+
 ## Skip network work or one finding
 
 Append `--skip-tags network` to your existing command to skip the network group, including SSH server and client policy, crypto policy, time, DNS, firewall, forwarding, and the six protocol or module controls. If your runner exposes extra vars, set `stig_skip_network: true` or pass `-e '{"stig_skip_network":true}'` for the same exclusion. The final summary marks those findings as `Skipped by run options`. The SSH private host-key permission check is a storage task. To skip it as well, use `--skip-tags network,V-230287`.

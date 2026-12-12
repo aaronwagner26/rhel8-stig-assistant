@@ -1,6 +1,6 @@
 ---
 - name: Remediate selected RHEL 8 STIG findings
-  hosts: rhel8
+  hosts: "{{ 'all:!all' if stig_ckl_preview | default(false) | bool else 'rhel8' }}"
   become: true
   gather_facts: false
   serial: 1
@@ -109,7 +109,7 @@
       tags: [always]
 
 - name: Confirm pending host reboots
-  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') and not (stig_ckl_preview | default(false) | bool) else 'all:!all' }}"
   strategy: linear
   gather_facts: false
   become: false
@@ -144,7 +144,7 @@
       tags: [always]
 
 - name: Reboot approved hosts one at a time
-  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') else 'all:!all' }}"
+  hosts: "{{ '_rhel8_stig_pending_reboots' if groups.get('_rhel8_stig_pending_reboots') and not (stig_ckl_preview | default(false) | bool) else 'all:!all' }}"
   strategy: linear
   gather_facts: false
   become: true
@@ -180,13 +180,13 @@
             _stig_reboot_complete: true
 
 - name: Summarize STIG results across the targeted hosts
-  hosts: rhel8
+  hosts: "{{ 'all:!all' if stig_ckl_preview | default(false) | bool else 'rhel8' }}"
   strategy: linear
   gather_facts: false
   become: false
   vars:
     # Short labels match the Finding column of FINDINGS.md.
-    _stig_finding_titles:
+    _stig_finding_titles: &stig_finding_titles
       V-230224: "Disk Encryption for Data at Rest"
       V-244541: "Reject null passwords in password-auth"
       V-268322: "Reject null passwords in system-auth"
@@ -440,4 +440,70 @@
           {%- endfor -%}
           {{- report.lines -}}
       run_once: true
+      tags: [always]
+
+- name: Preview checklist selections on the controller
+  hosts: "{{ 'rhel8' if stig_ckl_preview | default(false) | bool else 'all:!all' }}"
+  gather_facts: false
+  become: false
+  strategy: linear
+  vars_files:
+    - switches.yml
+  vars:
+    _stig_finding_titles: *stig_finding_titles
+  tasks:
+    - name: Read the selected checklists and format one preview
+      no_log: true
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir ~ '/files/checklist_select.py' }}"
+        chdir: "{{ playbook_dir }}"
+        stdin: "{{ _stig_preview_payload | to_json }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      run_once: true
+      register: _stig_preview_result
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+        _stig_preview_endpoints: |-
+          {%- set endpoints = {} -%}
+          {%- for host in ansible_play_hosts_all -%}
+            {%- set _ = endpoints.update({host: hostvars[host].ansible_host | default(host) | string}) -%}
+          {%- endfor -%}
+          {{- endpoints -}}
+        _stig_preview_payload:
+          targets: "{{ _stig_preview_endpoints }}"
+          single_file: "{{ stig_ckl_file }}"
+          files: "{{ stig_ckl_files }}"
+          folder: "{{ stig_ckl_dir }}"
+          configured: "{{ stig_enabled }}"
+          approved: "{{ stig_ckl_approved_ids }}"
+          auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
+          allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
+          preview:
+            titles: "{{ _stig_finding_titles }}"
+            rule_groups: "{{ _stig_rule_groups }}"
+            skip_network: "{{ stig_skip_network | bool }}"
+            run_tags: "{{ ansible_run_tags }}"
+            skip_tags: "{{ ansible_skip_tags }}"
+      tags: [always]
+
+    - name: Show checklist preview
+      ansible.builtin.debug:
+        msg: "{{ _stig_preview_result.stdout | from_json }}"
+      run_once: true
+      when: _stig_preview_result.rc | default(1) == 0
+      tags: [always]
+
+    - name: Report checklist selection errors
+      ansible.builtin.fail:
+        msg: "{{ _stig_preview_result.stderr | default(_stig_preview_result.msg | default('Checklist preview failed.'), true) }}"
+      run_once: true
+      when: _stig_preview_result.rc | default(1) != 0
       tags: [always]
