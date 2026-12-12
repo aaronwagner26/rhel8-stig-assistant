@@ -475,8 +475,8 @@
                 from ansible import constants as config
 
                 if (os.environ.get('NO_COLOR') or os.environ.get('TERM') == 'dumb'
-                        or config.ANSIBLE_NOCOLOR or config.DEFAULT_LOG_PATH
-                        or config.DEFAULT_STDOUT_CALLBACK != 'default'):
+                        or config.ANSIBLE_NOCOLOR or config.DEFAULT_LOG_PATH or config.CALLBACKS_ENABLED
+                        or config.DEFAULT_STDOUT_CALLBACK not in ('default', 'ansible.builtin.default')):
                     sys.exit(0)
 
                 def terminal_stdout(worker_pid):
@@ -574,7 +574,7 @@
           when:
             - stig_color_output | default(true) | bool
             - not lookup('ansible.builtin.env', 'NO_COLOR')
-            - not (lookup('ansible.builtin.env', 'ANSIBLE_NOCOLOR') | bool)
+            - lookup('ansible.builtin.env', 'ANSIBLE_NOCOLOR') | trim | lower not in ['1', 'true', 'yes', 'on']
           tags: [always]
 
         - name: Print one STIG summary grouped by finding and outcome
