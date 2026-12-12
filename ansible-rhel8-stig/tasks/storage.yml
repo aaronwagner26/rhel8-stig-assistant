@@ -67,6 +67,9 @@
             {%- set _ = findings.update({id: control.status ~ '. ' ~ (control.detail | to_json) ~ backup}) -%}
           {%- endfor -%}
           {{- stig_status | combine(findings) -}}
+        stig_changed_rules: >-
+          {{ stig_changed_rules + (stig_storage_result.controls | dict2items |
+             selectattr('value.changed') | map(attribute='key') | list) }}
 
     - name: Record storage changes pending boot activation
       ansible.builtin.set_fact:

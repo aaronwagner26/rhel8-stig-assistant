@@ -339,7 +339,7 @@ def useradd_match(line):
     return rule_fields == set(zip(expected[::2], expected[1::2]))
 
 
-def audit(module, backups):
+def audit(module, backups, changed_rules=None):
     cron = module.params["audit_cron"]
     useradd = module.params["audit_useradd"]
     target = "/etc/audit/rules.d/58-stig-execution.rules"
@@ -372,9 +372,9 @@ def audit(module, backups):
         return False, (statuses, False)
     files = sorted(glob.glob("/etc/audit/rules.d/*.rules"))
     persistent = [line for path in files for line in read(path).splitlines()]
-    missing = [line for _, line, match in expected if not any(match(config) for config in persistent)]
+    missing = [(rule, line) for rule, line, match in expected if not any(match(config) for config in persistent)]
     runtime = command(module, [auditctl, "-l"]).splitlines()
-    missing_live = any(not any(match(line) for line in runtime) for _, _, match in expected)
+    missing_live = [(rule, match) for rule, _, match in expected if not any(match(line) for line in runtime)]
     kernel_status = command(module, [auditctl, "-s"])
     if re.search(r"^enabled\s+0\s*$", kernel_status, re.M):
         for control, _, _ in expected:
@@ -382,30 +382,52 @@ def audit(module, backups):
         return False, (statuses, False)
     immutable = bool(re.search(r"^enabled\s+2\s*$", kernel_status, re.M))
 
-    changed = False
+    staged_rules = set()
     if missing:
         old = read(target, missing=True)
-        content = old.rstrip("\r\n") + ("\n" if old else "") + "\n".join(missing) + "\n"
-        changed = write(module, target, content, 0o600, backups)
-    reload_needed = changed or missing_live
-    if not immutable and not module.check_mode and reload_needed:
-        command(module, [augenrules, "--load"])
-        runtime = command(module, [auditctl, "-l"]).splitlines()
+        new_lines = [line for _, line in missing]
+        content = old.rstrip("\r\n") + ("\n" if old else "") + "\n".join(new_lines) + "\n"
+        if write(module, target, content, 0o600, backups):
+            staged_rules = {rule for rule, _ in missing}
+            if not module.check_mode:
+                persistent.extend(new_lines)
+    activated_rules = set()
+    if not immutable and (staged_rules or missing_live):
+        if not module.check_mode:
+            command(module, [augenrules, "--load"])
+            runtime = command(module, [auditctl, "-l"]).splitlines()
+        # Attribute runtime changes only to directives missing before the reload.
+        activated_rules = {rule for rule, match in missing_live
+                           if module.check_mode or any(match(line) for line in runtime)}
+
     pending = False
     for control in {rule for rule, _, _ in expected}:
         checks = [match for rule, _, match in expected if rule == control]
         live = all(any(match(line) for line in runtime) for match in checks)
         staged = all(any(match(line) for line in persistent) for match in checks)
-        if live and (staged or not module.check_mode):
+        if live and staged:
             statuses[control] = "Persistent and loaded audit rules verified."
-        elif module.check_mode:
-            statuses[control] = "Check mode. Would stage or load missing rules."
         elif immutable:
-            pending = True
-            statuses[control] = "Persistent rules staged. Immutable audit policy requires a reboot."
+            pending = pending or not live
+            if module.check_mode and control in staged_rules:
+                statuses[control] = "Would stage missing persistent audit rules."
+            else:
+                statuses[control] = "Persistent audit rules are staged."
+            if not live:
+                statuses[control] += " Immutable audit policy requires a reboot."
+        elif module.check_mode:
+            if control in staged_rules and control in activated_rules:
+                statuses[control] = "Would stage persistent audit rules and load the missing live rules."
+            elif control in staged_rules:
+                statuses[control] = "Would stage missing persistent audit rules. Running rules are already verified."
+            else:
+                statuses[control] = "Would load missing live audit rules from persistent policy."
         else:
             statuses[control] = "Persistent rule exists but kernel output did not verify it. Review audit rule ordering and exclusions."
-    return changed or (reload_needed and not immutable), (statuses, pending)
+    changes = staged_rules | activated_rules
+    if changed_rules is not None:
+        changed_rules.extend(sorted(changes))
+    return bool(changes), (statuses, pending)
 
 
 def audit_modes(module, backups):
@@ -610,7 +632,7 @@ def fapolicyd_enforce_policy(module, cli, service, config, old, backups):
     return True, "fapolicyd restarted with the enforcing configuration. Verify approved workload executions."
 
 
-def fapolicyd(module, backups):
+def fapolicyd(module, backups, changed_rules=None):
     enable = module.params["enable_fapolicyd"]
     enforce = module.params["enforce_fapolicyd"]
     reviewed = module.params["fapolicyd_reviewed"]
@@ -630,7 +652,7 @@ def fapolicyd(module, backups):
     service = "fapolicyd.service"
     running = active(module, service)
     boot_state = fapolicyd_boot_state(module, service)
-    changed = False
+    changes = []
     if enforce:
         compiled = "/etc/fapolicyd/compiled.rules"
         rules = [line.strip() for line in read(compiled, missing=True).splitlines()
@@ -658,11 +680,18 @@ def fapolicyd(module, backups):
                     results["V-244546"] = ("Compiled rules could not be confirmed current. Review the fapolicyd rule sources."
                                            + ("\n" + details[:1000] if details else ""))
                 else:
-                    changed, results["V-244546"] = fapolicyd_enforce_policy(module, cli, service, config, old, backups)
+                    enforcement_changed, results["V-244546"] = fapolicyd_enforce_policy(
+                        module, cli, service, config, old, backups)
+                    if enforcement_changed:
+                        changes.append("V-244546")
     if enable:
-        enabled, results["V-244545"] = fapolicyd_enable_service(module, cli, service, running, boot_state, permissive)
-        changed = changed or enabled
-    return changed, (results, False)
+        enablement_changed, results["V-244545"] = fapolicyd_enable_service(
+            module, cli, service, running, boot_state, permissive)
+        if enablement_changed:
+            changes.append("V-244545")
+    if changed_rules is not None:
+        changed_rules.extend(sorted(changes))
+    return bool(changes), (results, False)
 
 
 def main():
@@ -692,11 +721,13 @@ def main():
         supports_check_mode=True,
     )
     backups = []
+    action = module.params["action"]
+    evidence = {"changed_rules": []} if action in ("audit", "fapolicyd") else {}
     try:
-        changed, (result, pending) = actions[module.params["action"]](module, backups)
+        changed, (result, pending) = actions[action](module, backups, **evidence)
     except (OSError, ValueError) as error:
         module.fail_json(msg=str(error), backup_files=backups)
-    module.exit_json(changed=changed, result=result, reboot_required=pending, backup_files=backups)
+    module.exit_json(changed=changed, result=result, reboot_required=pending, backup_files=backups, **evidence)
 
 
 if __name__ == "__main__":

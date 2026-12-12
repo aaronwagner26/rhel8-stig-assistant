@@ -40,6 +40,8 @@
     stig_status: >-
       {{ stig_status | combine(dict(_stig_system_processed | map(attribute='item.id') |
          zip(_stig_system_processed | map(attribute='result')))) }}
+    stig_changed_rules: >-
+      {{ stig_changed_rules + (_stig_system_processed | selectattr('changed') | map(attribute='item.id') | list) }}
     stig_reboot_required: >-
       {{ stig_reboot_required | bool or _stig_system_processed | selectattr('reboot_required') | list | length > 0 }}
   when: _stig_system_processed | length > 0

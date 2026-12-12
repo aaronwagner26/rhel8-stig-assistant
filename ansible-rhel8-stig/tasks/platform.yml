@@ -29,6 +29,8 @@
     stig_status: >-
       {{ stig_status | combine(dict(_stig_platform_processed | map(attribute='item.id') |
          zip(_stig_platform_processed | map(attribute='result')))) }}
+    stig_changed_rules: >-
+      {{ stig_changed_rules + (_stig_platform_processed | selectattr('changed') | map(attribute='item.id') | list) }}
     stig_reboot_required: >-
       {{ stig_reboot_required | bool or _stig_platform_processed | selectattr('reboot_required') | list | length > 0 }}
   when: _stig_platform_processed | length > 0
@@ -55,6 +57,7 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
+        stig_changed_rules: "{{ stig_changed_rules + (['V-230530'] if stig_cad_result.changed else []) }}"
 
 - name: Enforce the logind idle session timeout
   when: stig_run_enabled['V-257258'] | bool
@@ -72,3 +75,4 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"
+        stig_changed_rules: "{{ stig_changed_rules + (['V-257258'] if stig_logind_result.changed else []) }}"

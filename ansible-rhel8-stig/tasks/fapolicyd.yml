@@ -15,3 +15,4 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
+        stig_changed_rules: "{{ stig_changed_rules + stig_fapolicyd_result.changed_rules }}"

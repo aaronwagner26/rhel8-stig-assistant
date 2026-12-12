@@ -59,6 +59,7 @@ class NetworkModule(AnsibleModule):
             details.setdefault("status", dict(current.status))
             details.setdefault("backups", list(current.backups))
             details.setdefault("changed", current.changed)
+            details.setdefault("changed_rules", sorted(current.changed_rules))
             details.setdefault("reboot_required", current.reboot)
         super().fail_json(msg=msg, **details)
 
@@ -121,8 +122,13 @@ class Network:
         self.status = {}
         self.backups = []
         self.changed = False
+        self.changed_rules = set()
         self.reboot = False
         self.initramfs_contents = None
+
+    def note_change(self, rules=None):
+        self.changed = True
+        self.changed_rules.update(self.active_rules if rules is None else rules)
 
     def command(self, args, check=True, environment=None):
         env = dict(os.environ, LC_ALL="C")
@@ -193,7 +199,8 @@ class Network:
                 except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
                     self.rollback_failure("Network configuration was restored but runtime recovery failed", initial, recovery)
             raise
-        self.changed = self.changed or bool(written)
+        if written:
+            self.note_change()
         return bool(written)
 
     def rollback_failure(self, explanation, initial, recovery):
@@ -300,21 +307,29 @@ class Network:
 
     def crypto_policy(self, rules):
         initial = self.crypto_results(rules)
-        if all(initial.values()):
-            return "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+        needing_change = [rule for rule, passed in initial.items() if not passed]
+        already_satisfied = "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+        if not needing_change:
+            return already_satisfied
+
+        def outcome(message):
+            if len(needing_change) == len(initial):
+                return message
+            return {rule: already_satisfied if passed else message for rule, passed in initial.items()}
+
         update = "/usr/bin/update-crypto-policies"
         current = self.command([update, "--show"]).stdout.strip()
         if current not in ("DEFAULT", "LEGACY", "FUTURE", "FIPS"):
             return {
                 rule: (
-                    "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                    already_satisfied
                     if passed else "Review required. Preserve the existing custom crypto policy and review its SSH backend."
                 )
                 for rule, passed in initial.items()
             }
         if self.module.check_mode:
-            self.changed = True
-            return "Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults."
+            self.note_change(needing_change)
+            return outcome("Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults.")
         # Rerunning with FIPS selected can restore supported generated backend files.
         # Retain the old policy and backends to recover local overrides if validation fails.
         saved = {}
@@ -333,7 +348,7 @@ class Network:
                     "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
                     "integrity, RHEL errata, and site-specific SSH overrides."
                 )
-        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
+        except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as change_error:
             try:
                 self.command([update, "--set", current])
                 for path, (symbolic, previous) in saved.items():
@@ -357,11 +372,13 @@ class Network:
                         else:
                             self.atomic_write(path, previous)
             except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
-                self.rollback_failure("Could not restore the previous crypto policy after validation failure", initial, recovery)
-            raise
-        self.changed = True
+                self.rollback_failure("Could not restore the previous crypto policy after validation failure", change_error, recovery)
+            if len(needing_change) == len(initial):
+                raise
+            return outcome("Review required. {}".format(change_error))
+        self.note_change(needing_change)
         self.reboot = True
-        return "Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate."
+        return outcome("Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate.")
 
     def openssl(self):
         path = "/etc/pki/tls/openssl.cnf"
@@ -424,7 +441,7 @@ class Network:
         if new == lines:
             return "OpenSSL initialization references the vendor crypto policy backend."
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would add the persistent system crypto policy include and validate OpenSSL initialization."
 
         def validate():
@@ -501,7 +518,7 @@ class Network:
             verify()
             return "Verified GSSAPIAuthentication no in scoped SSH configuration and effective global defaults."
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would disable SSH GSSAPI authentication and reload the active daemon."
         running = self.unit_state("sshd.service") == "active"
 
@@ -581,7 +598,7 @@ class Network:
         if new == lines and running and enabled == "enabled":
             return self.chrony_status()
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would set approved Chrony sources with maxpoll 16 and ensure the service is running persistently."
 
         def validate():
@@ -602,7 +619,7 @@ class Network:
                     self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
 
         self.deploy({path: config_text(new)} if new != lines else {}, validate=validate, activate=activate, recover=recover)
-        self.changed = True
+        self.note_change()
         return self.chrony_status()
 
     def chrony_status(self):
@@ -634,7 +651,7 @@ class Network:
         if not self.module.params["firewalld_start_reviewed"]:
             raise ReviewRequired("Review permanent firewalld rules and the management SSH path before setting stig_firewalld_start_reviewed.")
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would enable firewalld at boot." + (" Would start it now." if not running else "")
         if not running or enabled != "enabled":
             self.command(["/usr/bin/firewall-offline-cmd", "--check-config"])
@@ -651,7 +668,7 @@ class Network:
                 if enabled == "enabled-runtime":
                     self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
             raise
-        self.changed = True
+        self.note_change()
         return "firewalld is active and enabled. Verify a fresh management connection after starting."
 
     def firewall_zones(self):
@@ -716,7 +733,7 @@ class Network:
         if not edits and all(value == "0" for value in previous.values()):
             return "IPv4 forwarding disabled in persistent configuration and running kernel."
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would disable IPv4 forwarding persistently and in the running kernel."
 
         def activate():
@@ -732,7 +749,7 @@ class Network:
                     self.command([sysctl, "-w", key + "=" + value])
 
         self.deploy(edits, activate=activate, recover=recover)
-        self.changed = True
+        self.note_change()
         return "IPv4 forwarding disabled in persistent configuration and running kernel."
 
 
@@ -791,7 +808,7 @@ class Network:
         if desired == contents:
             return "Verified the approved manual resolver configuration."
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would update the backed-up, manually owned resolver file."
         self.deploy({config: desired})
         return "Updated the manually owned resolver file. Verify resolution against an approved internal zone."
@@ -844,7 +861,7 @@ class Network:
                 "Approved DNS servers are staged in the profile. Verify after a reviewed profile reactivation."
             )
         if self.module.check_mode:
-            self.changed = True
+            self.note_change()
             return "Would save approved DNS servers to the NetworkManager profile without reactivating it."
         if self.module.params["backup"]:
             # Backups must stay out of directories NetworkManager scans for connection profiles.
@@ -878,7 +895,7 @@ class Network:
             except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
                 self.rollback_failure("Could not restore the NetworkManager profile DNS settings", initial, recovery)
             raise
-        self.changed = True
+        self.note_change()
         return "Approved DNS servers saved in the NetworkManager profile. Reactivate it in a maintenance window and verify resolution."
 
     def check_module_use(self, name):
@@ -1015,7 +1032,7 @@ class Network:
 
         boot_note = self.module_images(name)
         if self.module.check_mode and edits:
-            self.changed = True
+            self.note_change()
             return "Would block {} and omit it from future initramfs images. {}".format(name, boot_note).strip()
         changed = self.deploy(edits, validate=validate)
         if not boot_note and (changed or loaded):
@@ -1048,6 +1065,7 @@ def main():
     module.exit_json(
         changed=remediation.changed, status=remediation.status,
         reboot_required=remediation.reboot, backups=remediation.backups,
+        changed_rules=sorted(remediation.changed_rules),
     )
 
 

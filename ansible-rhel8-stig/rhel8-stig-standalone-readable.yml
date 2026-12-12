@@ -216,6 +216,8 @@
             stig_status: >-
               {{ stig_status | combine(dict(_stig_platform_processed | map(attribute='item.id') |
                  zip(_stig_platform_processed | map(attribute='result')))) }}
+            stig_changed_rules: >-
+              {{ stig_changed_rules + (_stig_platform_processed | selectattr('changed') | map(attribute='item.id') | list) }}
             stig_reboot_required: >-
               {{ stig_reboot_required | bool or _stig_platform_processed | selectattr('reboot_required') | list | length > 0 }}
           when: _stig_platform_processed | length > 0
@@ -243,6 +245,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230530': stig_cad_result.result}) }}"
+                stig_changed_rules: "{{ stig_changed_rules + (['V-230530'] if stig_cad_result.changed else []) }}"
 
         - name: Enforce the logind idle session timeout
           when: stig_run_enabled['V-257258'] | bool
@@ -261,6 +264,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-257258': stig_logind_result.result}) }}"
+                stig_changed_rules: "{{ stig_changed_rules + (['V-257258'] if stig_logind_result.changed else []) }}"
 
     - name: Configure auditing before application allowlisting
       tags: [audit]
@@ -281,6 +285,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
+                stig_changed_rules: "{{ stig_changed_rules + stig_audit_rules.changed_rules }}"
                 stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
 
         - name: Restrict access to audit configuration
@@ -296,6 +301,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
+                stig_changed_rules: "{{ stig_changed_rules + (['V-230471'] if stig_audit_files.changed else []) }}"
 
         - name: Forward audit records to a reviewed collector
           when: stig_run_enabled['V-230479'] | bool
@@ -315,6 +321,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"
+                stig_changed_rules: "{{ stig_changed_rules + (['V-230479'] if stig_audit_forwarding.changed else []) }}"
 
     - name: Apply selected storage and file controls
       tags: [storage]
@@ -387,6 +394,9 @@
                     {%- set _ = findings.update({id: control.status ~ '. ' ~ (control.detail | to_json) ~ backup}) -%}
                   {%- endfor -%}
                   {{- stig_status | combine(findings) -}}
+                stig_changed_rules: >-
+                  {{ stig_changed_rules + (stig_storage_result.controls | dict2items |
+                     selectattr('value.changed') | map(attribute='key') | list) }}
 
             - name: Record storage changes pending boot activation
               ansible.builtin.set_fact:
@@ -422,6 +432,7 @@
           no_log: true
           ansible.builtin.set_fact:
             stig_status: "{{ stig_status | combine(stig_network_result.status) }}"
+            stig_changed_rules: "{{ stig_changed_rules + stig_network_result.changed_rules }}"
             stig_reboot_required: >-
               {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
           when: stig_network_result.status is defined
@@ -453,6 +464,7 @@
               no_log: true
               ansible.builtin.set_fact:
                 stig_status: "{{ stig_status | combine(stig_fapolicyd_result.result) }}"
+                stig_changed_rules: "{{ stig_changed_rules + stig_fapolicyd_result.changed_rules }}"
 
     - name: Apply selected identity controls
       tags: [auth]
@@ -499,6 +511,7 @@
                   {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
                      if ansible_check_mode and stig_sssd_ca_install.changed else
                      'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
+                stig_changed_rules: "{{ stig_changed_rules + (['V-230229'] if stig_sssd_ca_install.changed else []) }}"
           rescue:
             - name: Report a failed trust bundle change
               no_log: true
@@ -541,8 +554,11 @@
 
         - name: Record authentication verification results
           no_log: true
+          vars:
+            _stig_auth_findings: "{{ stig_auth_result.stdout | trim | from_json }}"
           ansible.builtin.set_fact:
-            stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
+            stig_status: "{{ stig_status | combine(_stig_auth_findings.status) }}"
+            stig_changed_rules: "{{ stig_changed_rules + _stig_auth_findings.changed_rules }}"
           when: stig_auth_result.stdout is defined
 
     - name: Apply reviewed desktop, package, and boot-target controls
@@ -590,6 +606,8 @@
             stig_status: >-
               {{ stig_status | combine(dict(_stig_system_processed | map(attribute='item.id') |
                  zip(_stig_system_processed | map(attribute='result')))) }}
+            stig_changed_rules: >-
+              {{ stig_changed_rules + (_stig_system_processed | selectattr('changed') | map(attribute='item.id') | list) }}
             stig_reboot_required: >-
               {{ stig_reboot_required | bool or _stig_system_processed | selectattr('reboot_required') | list | length > 0 }}
           when: _stig_system_processed | length > 0
@@ -1250,6 +1268,7 @@
                         details.setdefault("status", dict(current.status))
                         details.setdefault("backups", list(current.backups))
                         details.setdefault("changed", current.changed)
+                        details.setdefault("changed_rules", sorted(current.changed_rules))
                         details.setdefault("reboot_required", current.reboot)
                     super().fail_json(msg=msg, **details)
 
@@ -1312,8 +1331,13 @@
                     self.status = {}
                     self.backups = []
                     self.changed = False
+                    self.changed_rules = set()
                     self.reboot = False
                     self.initramfs_contents = None
+
+                def note_change(self, rules=None):
+                    self.changed = True
+                    self.changed_rules.update(self.active_rules if rules is None else rules)
 
                 def command(self, args, check=True, environment=None):
                     env = dict(os.environ, LC_ALL="C")
@@ -1384,7 +1408,8 @@
                             except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
                                 self.rollback_failure("Network configuration was restored but runtime recovery failed", initial, recovery)
                         raise
-                    self.changed = self.changed or bool(written)
+                    if written:
+                        self.note_change()
                     return bool(written)
 
                 def rollback_failure(self, explanation, initial, recovery):
@@ -1491,21 +1516,29 @@
 
                 def crypto_policy(self, rules):
                     initial = self.crypto_results(rules)
-                    if all(initial.values()):
-                        return "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                    needing_change = [rule for rule, passed in initial.items() if not passed]
+                    already_satisfied = "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                    if not needing_change:
+                        return already_satisfied
+
+                    def outcome(message):
+                        if len(needing_change) == len(initial):
+                            return message
+                        return {rule: already_satisfied if passed else message for rule, passed in initial.items()}
+
                     update = "/usr/bin/update-crypto-policies"
                     current = self.command([update, "--show"]).stdout.strip()
                     if current not in ("DEFAULT", "LEGACY", "FUTURE", "FIPS"):
                         return {
                             rule: (
-                                "Configured backend and effective system SSH defaults contain only STIG-listed algorithms."
+                                already_satisfied
                                 if passed else "Review required. Preserve the existing custom crypto policy and review its SSH backend."
                             )
                             for rule, passed in initial.items()
                         }
                     if self.module.check_mode:
-                        self.changed = True
-                        return "Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults."
+                        self.note_change(needing_change)
+                        return outcome("Would apply the vendor FIPS crypto policy and verify enabled SSH backends and effective defaults.")
                     # Rerunning with FIPS selected can restore supported generated backend files.
                     # Retain the old policy and backends to recover local overrides if validation fails.
                     saved = {}
@@ -1524,7 +1557,7 @@
                                 "The available vendor FIPS policy did not satisfy the enabled SSH checks. Review package "
                                 "integrity, RHEL errata, and site-specific SSH overrides."
                             )
-                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as initial:
+                    except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as change_error:
                         try:
                             self.command([update, "--set", current])
                             for path, (symbolic, previous) in saved.items():
@@ -1548,11 +1581,13 @@
                                     else:
                                         self.atomic_write(path, previous)
                         except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
-                            self.rollback_failure("Could not restore the previous crypto policy after validation failure", initial, recovery)
-                        raise
-                    self.changed = True
+                            self.rollback_failure("Could not restore the previous crypto policy after validation failure", change_error, recovery)
+                        if len(needing_change) == len(initial):
+                            raise
+                        return outcome("Review required. {}".format(change_error))
+                    self.note_change(needing_change)
                     self.reboot = True
-                    return "Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate."
+                    return outcome("Vendor FIPS crypto policy configured and SSH settings verified. Restart affected applications or reboot to activate.")
 
                 def openssl(self):
                     path = "/etc/pki/tls/openssl.cnf"
@@ -1615,7 +1650,7 @@
                     if new == lines:
                         return "OpenSSL initialization references the vendor crypto policy backend."
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would add the persistent system crypto policy include and validate OpenSSL initialization."
 
                     def validate():
@@ -1692,7 +1727,7 @@
                         verify()
                         return "Verified GSSAPIAuthentication no in scoped SSH configuration and effective global defaults."
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would disable SSH GSSAPI authentication and reload the active daemon."
                     running = self.unit_state("sshd.service") == "active"
 
@@ -1772,7 +1807,7 @@
                     if new == lines and running and enabled == "enabled":
                         return self.chrony_status()
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would set approved Chrony sources with maxpoll 16 and ensure the service is running persistently."
 
                     def validate():
@@ -1793,7 +1828,7 @@
                                 self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
 
                     self.deploy({path: config_text(new)} if new != lines else {}, validate=validate, activate=activate, recover=recover)
-                    self.changed = True
+                    self.note_change()
                     return self.chrony_status()
 
                 def chrony_status(self):
@@ -1825,7 +1860,7 @@
                     if not self.module.params["firewalld_start_reviewed"]:
                         raise ReviewRequired("Review permanent firewalld rules and the management SSH path before setting stig_firewalld_start_reviewed.")
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would enable firewalld at boot." + (" Would start it now." if not running else "")
                     if not running or enabled != "enabled":
                         self.command(["/usr/bin/firewall-offline-cmd", "--check-config"])
@@ -1842,7 +1877,7 @@
                             if enabled == "enabled-runtime":
                                 self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
                         raise
-                    self.changed = True
+                    self.note_change()
                     return "firewalld is active and enabled. Verify a fresh management connection after starting."
 
                 def firewall_zones(self):
@@ -1907,7 +1942,7 @@
                     if not edits and all(value == "0" for value in previous.values()):
                         return "IPv4 forwarding disabled in persistent configuration and running kernel."
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would disable IPv4 forwarding persistently and in the running kernel."
 
                     def activate():
@@ -1923,7 +1958,7 @@
                                 self.command([sysctl, "-w", key + "=" + value])
 
                     self.deploy(edits, activate=activate, recover=recover)
-                    self.changed = True
+                    self.note_change()
                     return "IPv4 forwarding disabled in persistent configuration and running kernel."
 
 
@@ -1982,7 +2017,7 @@
                     if desired == contents:
                         return "Verified the approved manual resolver configuration."
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would update the backed-up, manually owned resolver file."
                     self.deploy({config: desired})
                     return "Updated the manually owned resolver file. Verify resolution against an approved internal zone."
@@ -2035,7 +2070,7 @@
                             "Approved DNS servers are staged in the profile. Verify after a reviewed profile reactivation."
                         )
                     if self.module.check_mode:
-                        self.changed = True
+                        self.note_change()
                         return "Would save approved DNS servers to the NetworkManager profile without reactivating it."
                     if self.module.params["backup"]:
                         # Backups must stay out of directories NetworkManager scans for connection profiles.
@@ -2069,7 +2104,7 @@
                         except (ReviewRequired, OSError, ValueError, subprocess.SubprocessError) as recovery:
                             self.rollback_failure("Could not restore the NetworkManager profile DNS settings", initial, recovery)
                         raise
-                    self.changed = True
+                    self.note_change()
                     return "Approved DNS servers saved in the NetworkManager profile. Reactivate it in a maintenance window and verify resolution."
 
                 def check_module_use(self, name):
@@ -2206,7 +2241,7 @@
 
                     boot_note = self.module_images(name)
                     if self.module.check_mode and edits:
-                        self.changed = True
+                        self.note_change()
                         return "Would block {} and omit it from future initramfs images. {}".format(name, boot_note).strip()
                     changed = self.deploy(edits, validate=validate)
                     if not boot_note and (changed or loaded):
@@ -2239,6 +2274,7 @@
                 module.exit_json(
                     changed=remediation.changed, status=remediation.status,
                     reboot_required=remediation.reboot, backups=remediation.backups,
+                    changed_rules=sorted(remediation.changed_rules),
                 )
 
 
@@ -2586,7 +2622,7 @@
                 return rule_fields == set(zip(expected[::2], expected[1::2]))
 
 
-            def audit(module, backups):
+            def audit(module, backups, changed_rules=None):
                 cron = module.params["audit_cron"]
                 useradd = module.params["audit_useradd"]
                 target = "/etc/audit/rules.d/58-stig-execution.rules"
@@ -2619,9 +2655,9 @@
                     return False, (statuses, False)
                 files = sorted(glob.glob("/etc/audit/rules.d/*.rules"))
                 persistent = [line for path in files for line in read(path).splitlines()]
-                missing = [line for _, line, match in expected if not any(match(config) for config in persistent)]
+                missing = [(rule, line) for rule, line, match in expected if not any(match(config) for config in persistent)]
                 runtime = command(module, [auditctl, "-l"]).splitlines()
-                missing_live = any(not any(match(line) for line in runtime) for _, _, match in expected)
+                missing_live = [(rule, match) for rule, _, match in expected if not any(match(line) for line in runtime)]
                 kernel_status = command(module, [auditctl, "-s"])
                 if re.search(r"^enabled\s+0\s*$", kernel_status, re.M):
                     for control, _, _ in expected:
@@ -2629,30 +2665,52 @@
                     return False, (statuses, False)
                 immutable = bool(re.search(r"^enabled\s+2\s*$", kernel_status, re.M))
 
-                changed = False
+                staged_rules = set()
                 if missing:
                     old = read(target, missing=True)
-                    content = old.rstrip("\r\n") + ("\n" if old else "") + "\n".join(missing) + "\n"
-                    changed = write(module, target, content, 0o600, backups)
-                reload_needed = changed or missing_live
-                if not immutable and not module.check_mode and reload_needed:
-                    command(module, [augenrules, "--load"])
-                    runtime = command(module, [auditctl, "-l"]).splitlines()
+                    new_lines = [line for _, line in missing]
+                    content = old.rstrip("\r\n") + ("\n" if old else "") + "\n".join(new_lines) + "\n"
+                    if write(module, target, content, 0o600, backups):
+                        staged_rules = {rule for rule, _ in missing}
+                        if not module.check_mode:
+                            persistent.extend(new_lines)
+                activated_rules = set()
+                if not immutable and (staged_rules or missing_live):
+                    if not module.check_mode:
+                        command(module, [augenrules, "--load"])
+                        runtime = command(module, [auditctl, "-l"]).splitlines()
+                    # Attribute runtime changes only to directives missing before the reload.
+                    activated_rules = {rule for rule, match in missing_live
+                                       if module.check_mode or any(match(line) for line in runtime)}
+
                 pending = False
                 for control in {rule for rule, _, _ in expected}:
                     checks = [match for rule, _, match in expected if rule == control]
                     live = all(any(match(line) for line in runtime) for match in checks)
                     staged = all(any(match(line) for line in persistent) for match in checks)
-                    if live and (staged or not module.check_mode):
+                    if live and staged:
                         statuses[control] = "Persistent and loaded audit rules verified."
-                    elif module.check_mode:
-                        statuses[control] = "Check mode. Would stage or load missing rules."
                     elif immutable:
-                        pending = True
-                        statuses[control] = "Persistent rules staged. Immutable audit policy requires a reboot."
+                        pending = pending or not live
+                        if module.check_mode and control in staged_rules:
+                            statuses[control] = "Would stage missing persistent audit rules."
+                        else:
+                            statuses[control] = "Persistent audit rules are staged."
+                        if not live:
+                            statuses[control] += " Immutable audit policy requires a reboot."
+                    elif module.check_mode:
+                        if control in staged_rules and control in activated_rules:
+                            statuses[control] = "Would stage persistent audit rules and load the missing live rules."
+                        elif control in staged_rules:
+                            statuses[control] = "Would stage missing persistent audit rules. Running rules are already verified."
+                        else:
+                            statuses[control] = "Would load missing live audit rules from persistent policy."
                     else:
                         statuses[control] = "Persistent rule exists but kernel output did not verify it. Review audit rule ordering and exclusions."
-                return changed or (reload_needed and not immutable), (statuses, pending)
+                changes = staged_rules | activated_rules
+                if changed_rules is not None:
+                    changed_rules.extend(sorted(changes))
+                return bool(changes), (statuses, pending)
 
 
             def audit_modes(module, backups):
@@ -2857,7 +2915,7 @@
                 return True, "fapolicyd restarted with the enforcing configuration. Verify approved workload executions."
 
 
-            def fapolicyd(module, backups):
+            def fapolicyd(module, backups, changed_rules=None):
                 enable = module.params["enable_fapolicyd"]
                 enforce = module.params["enforce_fapolicyd"]
                 reviewed = module.params["fapolicyd_reviewed"]
@@ -2877,7 +2935,7 @@
                 service = "fapolicyd.service"
                 running = active(module, service)
                 boot_state = fapolicyd_boot_state(module, service)
-                changed = False
+                changes = []
                 if enforce:
                     compiled = "/etc/fapolicyd/compiled.rules"
                     rules = [line.strip() for line in read(compiled, missing=True).splitlines()
@@ -2905,11 +2963,18 @@
                                 results["V-244546"] = ("Compiled rules could not be confirmed current. Review the fapolicyd rule sources."
                                                        + ("\n" + details[:1000] if details else ""))
                             else:
-                                changed, results["V-244546"] = fapolicyd_enforce_policy(module, cli, service, config, old, backups)
+                                enforcement_changed, results["V-244546"] = fapolicyd_enforce_policy(
+                                    module, cli, service, config, old, backups)
+                                if enforcement_changed:
+                                    changes.append("V-244546")
                 if enable:
-                    enabled, results["V-244545"] = fapolicyd_enable_service(module, cli, service, running, boot_state, permissive)
-                    changed = changed or enabled
-                return changed, (results, False)
+                    enablement_changed, results["V-244545"] = fapolicyd_enable_service(
+                        module, cli, service, running, boot_state, permissive)
+                    if enablement_changed:
+                        changes.append("V-244545")
+                if changed_rules is not None:
+                    changed_rules.extend(sorted(changes))
+                return bool(changes), (results, False)
 
 
             def main():
@@ -2939,11 +3004,13 @@
                     supports_check_mode=True,
                 )
                 backups = []
+                action = module.params["action"]
+                evidence = {"changed_rules": []} if action in ("audit", "fapolicyd") else {}
                 try:
-                    changed, (result, pending) = actions[module.params["action"]](module, backups)
+                    changed, (result, pending) = actions[action](module, backups, **evidence)
                 except (OSError, ValueError) as error:
                     module.fail_json(msg=str(error), backup_files=backups)
-                module.exit_json(changed=changed, result=result, reboot_required=pending, backup_files=backups)
+                module.exit_json(changed=changed, result=result, reboot_required=pending, backup_files=backups, **evidence)
 
 
             if __name__ == "__main__":
@@ -3087,7 +3154,7 @@
                 return profile, features, planned, pending
 
 
-            def update_pam(options, statuses, smartcard):
+            def update_pam(options, statuses, smartcard, changed_rules=None):
                 requested = [rule for rule in PAM_CONTROLS if options["enabled"].get(rule)]
                 if options["version"].split(".")[:2] in (["8", "0"], ["8", "1"]) and "V-244534" in requested:
                     requested.remove("V-244534")
@@ -3108,7 +3175,7 @@
                     return False, False, ""
 
                 backup = ""
-                active = before
+                active = dict(before)
                 if planned:
                     affected = ["system-auth", "password-auth"]
                     if "with-smartcard" in planned:
@@ -3137,7 +3204,10 @@
                 for rule in requested:
                     name, feature = PAM_CONTROLS[rule]
                     if pam_has(active[name], feature):
-                        statuses[rule] = ("Would satisfy PAM directives" if options["check"] and planned
+                        changed_rule = bool(planned) and not pam_has(before[name], feature)
+                        if changed_rule and changed_rules is not None:
+                            changed_rules.add(rule)
+                        statuses[rule] = ("Would satisfy PAM directives" if options["check"] and changed_rule
                                           else "Active PAM directives verified")
                     elif rule in pending:
                         statuses[rule] = pending[rule]
@@ -3152,8 +3222,11 @@
                         statuses[rule] = "Review: active PAM stack did not match the baseline"
                 if smartcard and "V-230372" in pending:
                     statuses["V-230372"] = pending["V-230372"]
-                card_pam = all(pam_has(active[name], "with-smartcard")
-                               for name in ("system-auth", "smartcard-auth"))
+                card_files = ("system-auth", "smartcard-auth")
+                card_pam = all(pam_has(active[name], "with-smartcard") for name in card_files)
+                if changed_rules is not None and smartcard and planned and card_pam and not all(
+                        pam_has(before[name], "with-smartcard") for name in card_files):
+                    changed_rules.add("V-230372")
                 return bool(planned), card_pam, backup
 
 
@@ -3245,7 +3318,7 @@
                 return str(destination)
 
 
-            def update_sssd(options, statuses, card_pam):
+            def update_sssd(options, statuses, card_pam, changed_rules=None):
                 rules = [rule for rule in ("V-230376", "V-230274", "V-230372")
                          if options["enabled"].get(rule)]
                 if not rules:
@@ -3267,6 +3340,7 @@
                 original = SSSD_MAIN.read_text()
                 updated = original
                 candidates = {}
+                edited_rules = set()
                 uses_card = effective.getboolean("pam", "pam_cert_auth", fallback=False) or "V-230372" in rules
 
                 if "V-230376" in rules:
@@ -3299,13 +3373,18 @@
                     if current is not None and current.lower() == value.lower():
                         statuses[rule] = "SSSD [{}] {} already configured".format(section, key)
                         continue
-                    updated = edit_ini(updated, section, key, value)
+                    edited = edit_ini(updated, section, key, value)
+                    if edited != updated:
+                        edited_rules.add(rule)
+                    updated = edited
                     statuses[rule] = ("Would set" if options["check"] else "Configured") + \
                         " SSSD [{}] {}".format(section, key)
                 if updated == original:
                     return False
                 require_command("sssctl", "config-check")
                 if options["check"]:
+                    if changed_rules is not None:
+                        changed_rules.update(edited_rules)
                     return True
 
                 backup = backup_files([SSSD_MAIN], options["keep_backups"])
@@ -3326,6 +3405,8 @@
                         statuses[rule] += (", running SSSD restarted" if running else ", SSSD service was inactive")
                         if backup:
                             statuses[rule] += ", backup " + backup
+                if changed_rules is not None:
+                    changed_rules.update(edited_rules)
                 return True
 
 
@@ -3401,7 +3482,9 @@
 
             def main(options):
                 statuses = {}
-                changed = False
+                pam_changed = False
+                pam_changed_rules = set()
+                changed_rules = set()
                 smartcard = bool(options["enabled"].get("V-230372") and options["smartcard_ready"])
                 with rollout_lock(options["check"]):
                     if smartcard:
@@ -3419,29 +3502,44 @@
                     backup = ""
                     card_pam = False
                     try:
-                        changed, card_pam, backup = update_pam(options, statuses, smartcard)
+                        pam_changed, card_pam, backup = update_pam(options, statuses, smartcard, pam_changed_rules)
                     except (OSError, ValueError) as error:
                         for rule in tuple(PAM_CONTROLS) + ("V-230372",):
                             if options["enabled"].get(rule):
                                 statuses.setdefault(rule, "Review: {}".format(error))
                     try:
-                        changed = update_sssd(options, statuses, card_pam) or changed
+                        update_sssd(options, statuses, card_pam, changed_rules)
                     except (OSError, ValueError, configparser.Error) as error:
-                        if smartcard and backup:
-                            result = command("authselect", "backup-restore", backup)
-                            for rule in PAM_CONTROLS:
-                                if rule in statuses and statuses[rule].startswith("Active PAM"):
-                                    statuses[rule] = ("Review: authselect backup restored after SSSD failure"
-                                                      if result.returncode == 0 else
-                                                      "Review: authselect rollback failed; check the PAM stack")
+                        sssd_status = "Review: SSSD remediation failed: {}".format(error)
                         for rule in ("V-230376", "V-230274", "V-230372"):
                             if options["enabled"].get(rule):
-                                statuses[rule] = "Review: SSSD remediation failed: {}".format(error)
+                                statuses[rule] = sssd_status
+                        if smartcard and backup:
+                            try:
+                                restored = command("authselect", "backup-restore", backup).returncode == 0
+                            except OSError:
+                                restored = False
+                            pam_changed = not restored
+                            rollback_status = ("Review: authselect backup restored after SSSD failure" if restored else
+                                               "Review: authselect rollback failed; check the PAM stack")
+                            for rule in pam_changed_rules.intersection(PAM_CONTROLS):
+                                statuses[rule] = rollback_status
+                            if not restored:
+                                statuses["V-230372"] += ". " + rollback_status
+                            pam_changed_rules.clear()
+                        elif smartcard and options["check"] and pam_changed:
+                            for rule in pam_changed_rules.intersection(PAM_CONTROLS):
+                                statuses[rule] = sssd_status
+                            pam_changed = False
+                            pam_changed_rules.clear()
                     try:
-                        changed = update_sudo(options, statuses) or changed
+                        if update_sudo(options, statuses):
+                            changed_rules.add("V-230271")
                     except (OSError, ValueError) as error:
                         statuses["V-230271"] = "Review: sudoers remediation failed: {}".format(error)
-                print(json.dumps({"changed": changed, "status": statuses}))
+                changed_rules.update(pam_changed_rules)
+                print(json.dumps({"changed": pam_changed or bool(changed_rules), "changed_rules": sorted(changed_rules),
+                                  "status": statuses}))
 
 
             if __name__ == "__main__":
@@ -4959,6 +5057,7 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: {}
+        stig_changed_rules: []
         stig_reboot_required: false
       tags: [always]
 
@@ -5103,6 +5202,38 @@
       V-230497: "Disable TIPC"
       V-230498: "Disable cramfs mounts"
       V-230499: "Disable IEEE 1394 FireWire"
+    # Count completion only for messages that explicitly confirm the playbook's check.
+    # Any new or unrecognized message falls into Needs review.
+    _stig_completion_patterns:
+      - '(?:Checked|Changed and checked)\. '
+      - 'Active PAM directives verified$'
+      - 'SSSD credential caching is disabled for configured domains$'
+      - 'SSSD \[(?:pam|sssd)\] (?:offline_credentials_expiration|certificate_verification) already configured$'
+      - 'Configured SSSD \[(?:pam|sssd)\] (?:offline_credentials_expiration|certificate_verification), running SSSD restarted(?:,|$)'
+      - 'Shadow hash minimum configured\.'
+      - 'Boot defaults and BLS entries configured\. Running kernel verified\.$'
+      - 'Persistent and loaded audit rules verified\.$'
+      - 'Existing regular audit configuration files restricted to mode 0600 or less\.$'
+      - 'fapolicyd is (?:enabled and active|active and persistently enabled)\.$'
+      - 'GNOME logout binding disabled and locked\.'
+      - 'logind configured for 600 seconds\.'
+      - 'Interactive Bash timeout (?:already )?configured\.'
+      - 'Configured backend and effective system SSH defaults contain only STIG-listed algorithms\.$'
+      - 'OpenSSL initialization references the vendor crypto policy backend\.$'
+      - 'Verified GSSAPIAuthentication no in scoped SSH configuration and effective global defaults\.$'
+      - 'Configured and validated GSSAPIAuthentication no\. Reloaded sshd\.$'
+      - 'Approved Chrony sources are configured with maxpoll 16 and a time source is selected\.$'
+      - 'firewalld is active and enabled\.'
+      - 'IPv4 forwarding disabled in persistent configuration and running kernel\.$'
+      - 'Verified the approved manual resolver configuration\.$'
+      - 'Approved DNS servers are saved in the selected profile and active in resolv\.conf\.$'
+      - 'Verified modprobe install/blacklist and future initramfs omission for [a-z0-9_-]+\.$'
+      - '(?:iprutils|tuned) is absent\.$'
+      - 'Removed the reviewed (?:iprutils|tuned) RPM\.'
+      - 'multi-user\.target is the default\. No change needed\.$'
+    _stig_completed_result: "{{ '^(?:' ~ (_stig_completion_patterns | join('|')) ~ ')' }}"
+    _stig_not_applicable_result: '^(?:Not applicable\b|NSS uses local host resolution and resolv\.conf is empty\.)'
+    _stig_planned_result: '^(?:Would |Check mode\. Would |Reviewed EPEL repositories would be disabled\.)'
   tasks:
     - name: Print one STIG summary grouped by finding and outcome
       ansible.builtin.debug:
@@ -5123,9 +5254,12 @@
             {%- elif not target._stig_remediation_complete | default(false) | bool -%}
               {%- set _ = report.incomplete.append(label) -%}
             {%- else -%}
+              {%- set scope = checklist.get('selected', []) + checklist.get('held_for_review', []) +
+                    checklist.get('unsupported_open', []) if checklist else target.stig_run_enabled | list -%}
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
-                    'checklist': checklist}) -%}
+                    'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
+                    'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
               {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
               {%- if checklist and stig_summary_show_unselected | default(false) | bool -%}
                 {%- set _ = report.lines.append('Checklist [' ~ label ~ '] — ' ~
@@ -5179,6 +5313,22 @@
               {%- else -%}
                 {%- set outcome = none -%}
               {%- endif -%}
+              {%- if id in target.scope -%}
+                {%- set checked = outcome is not none and outcome is match(_stig_completed_result) -%}
+                {%- if outcome is none or id in target.skipped or
+                        (target.switches.get(id, false) and id not in target.results) or
+                        outcome is match(_stig_not_applicable_result) -%}
+                  {%- set bucket = 'skipped' -%}
+                {%- elif ansible_check_mode and id in target.changed and
+                          (checked or outcome is match(_stig_planned_result)) -%}
+                  {%- set bucket = 'planned' -%}
+                {%- elif checked -%}
+                  {%- set bucket = 'fixed' if id in target.changed else 'satisfied' -%}
+                {%- else -%}
+                  {%- set bucket = 'review' -%}
+                {%- endif -%}
+                {%- set _ = target.totals.update({bucket: target.totals[bucket] + 1}) -%}
+              {%- endif -%}
               {%- set finding.relevant = finding.relevant or outcome is not none -%}
               {%- if id in target.switches or outcome is not none -%}
                 {%- set message = outcome if outcome is not none
@@ -5208,6 +5358,20 @@
           {%- if report.pending -%}
             {%- set _ = report.lines.append(('Would need a reboot: ' if ansible_check_mode else 'Reboot pending: ') ~ (report.pending | join(', '))) -%}
           {%- endif -%}
+          {%- set _ = report.lines.append('Per-IP totals') -%}
+          {%- for target in report.targets -%}
+            {%- set counts = target.totals -%}
+            {%- set _ = report.lines.append(target.label ~ ' — Fixed: ' ~ counts.fixed ~
+                  (' | Would change: ' ~ counts.planned if ansible_check_mode else '') ~
+                  ' | Already satisfied: ' ~ counts.satisfied ~ ' | Skipped: ' ~ counts.skipped ~
+                  ' | Needs review: ' ~ counts.review ~ ' | Total: ' ~ (target.scope | length)) -%}
+          {%- endfor -%}
+          {%- for label in report.unmatched -%}
+            {%- set _ = report.lines.append(label ~ ' — No totals (no matching RHEL 8 checklist)') -%}
+          {%- endfor -%}
+          {%- for label in report.incomplete -%}
+            {%- set _ = report.lines.append(label ~ ' — No totals (remediation did not complete)') -%}
+          {%- endfor -%}
           {{- report.lines -}}
       run_once: true
       tags: [always]

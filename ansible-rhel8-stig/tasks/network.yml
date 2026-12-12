@@ -22,6 +22,7 @@
   no_log: true
   ansible.builtin.set_fact:
     stig_status: "{{ stig_status | combine(stig_network_result.status) }}"
+    stig_changed_rules: "{{ stig_changed_rules + stig_network_result.changed_rules }}"
     stig_reboot_required: >-
       {{ (stig_reboot_required | default(false) | bool) or stig_network_result.reboot_required }}
   when: stig_network_result.status is defined

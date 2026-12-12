@@ -14,6 +14,7 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine(stig_audit_rules.result) }}"
+        stig_changed_rules: "{{ stig_changed_rules + stig_audit_rules.changed_rules }}"
         stig_reboot_required: "{{ (stig_reboot_required | bool) or (stig_audit_rules.reboot_required | bool) }}"
 
 - name: Restrict access to audit configuration
@@ -28,6 +29,7 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230471': stig_audit_files.result}) }}"
+        stig_changed_rules: "{{ stig_changed_rules + (['V-230471'] if stig_audit_files.changed else []) }}"
 
 - name: Forward audit records to a reviewed collector
   when: stig_run_enabled['V-230479'] | bool
@@ -46,3 +48,4 @@
       no_log: true
       ansible.builtin.set_fact:
         stig_status: "{{ stig_status | combine({'V-230479': stig_audit_forwarding.result}) }}"
+        stig_changed_rules: "{{ stig_changed_rules + (['V-230479'] if stig_audit_forwarding.changed else []) }}"

@@ -136,7 +136,7 @@ def feature_plan(before, requested, smartcard):
     return profile, features, planned, pending
 
 
-def update_pam(options, statuses, smartcard):
+def update_pam(options, statuses, smartcard, changed_rules=None):
     requested = [rule for rule in PAM_CONTROLS if options["enabled"].get(rule)]
     if options["version"].split(".")[:2] in (["8", "0"], ["8", "1"]) and "V-244534" in requested:
         requested.remove("V-244534")
@@ -157,7 +157,7 @@ def update_pam(options, statuses, smartcard):
         return False, False, ""
 
     backup = ""
-    active = before
+    active = dict(before)
     if planned:
         affected = ["system-auth", "password-auth"]
         if "with-smartcard" in planned:
@@ -186,7 +186,10 @@ def update_pam(options, statuses, smartcard):
     for rule in requested:
         name, feature = PAM_CONTROLS[rule]
         if pam_has(active[name], feature):
-            statuses[rule] = ("Would satisfy PAM directives" if options["check"] and planned
+            changed_rule = bool(planned) and not pam_has(before[name], feature)
+            if changed_rule and changed_rules is not None:
+                changed_rules.add(rule)
+            statuses[rule] = ("Would satisfy PAM directives" if options["check"] and changed_rule
                               else "Active PAM directives verified")
         elif rule in pending:
             statuses[rule] = pending[rule]
@@ -201,8 +204,11 @@ def update_pam(options, statuses, smartcard):
             statuses[rule] = "Review: active PAM stack did not match the baseline"
     if smartcard and "V-230372" in pending:
         statuses["V-230372"] = pending["V-230372"]
-    card_pam = all(pam_has(active[name], "with-smartcard")
-                   for name in ("system-auth", "smartcard-auth"))
+    card_files = ("system-auth", "smartcard-auth")
+    card_pam = all(pam_has(active[name], "with-smartcard") for name in card_files)
+    if changed_rules is not None and smartcard and planned and card_pam and not all(
+            pam_has(before[name], "with-smartcard") for name in card_files):
+        changed_rules.add("V-230372")
     return bool(planned), card_pam, backup
 
 
@@ -294,7 +300,7 @@ def backup_files(files, keep):
     return str(destination)
 
 
-def update_sssd(options, statuses, card_pam):
+def update_sssd(options, statuses, card_pam, changed_rules=None):
     rules = [rule for rule in ("V-230376", "V-230274", "V-230372")
              if options["enabled"].get(rule)]
     if not rules:
@@ -316,6 +322,7 @@ def update_sssd(options, statuses, card_pam):
     original = SSSD_MAIN.read_text()
     updated = original
     candidates = {}
+    edited_rules = set()
     uses_card = effective.getboolean("pam", "pam_cert_auth", fallback=False) or "V-230372" in rules
 
     if "V-230376" in rules:
@@ -348,13 +355,18 @@ def update_sssd(options, statuses, card_pam):
         if current is not None and current.lower() == value.lower():
             statuses[rule] = "SSSD [{}] {} already configured".format(section, key)
             continue
-        updated = edit_ini(updated, section, key, value)
+        edited = edit_ini(updated, section, key, value)
+        if edited != updated:
+            edited_rules.add(rule)
+        updated = edited
         statuses[rule] = ("Would set" if options["check"] else "Configured") + \
             " SSSD [{}] {}".format(section, key)
     if updated == original:
         return False
     require_command("sssctl", "config-check")
     if options["check"]:
+        if changed_rules is not None:
+            changed_rules.update(edited_rules)
         return True
 
     backup = backup_files([SSSD_MAIN], options["keep_backups"])
@@ -375,6 +387,8 @@ def update_sssd(options, statuses, card_pam):
             statuses[rule] += (", running SSSD restarted" if running else ", SSSD service was inactive")
             if backup:
                 statuses[rule] += ", backup " + backup
+    if changed_rules is not None:
+        changed_rules.update(edited_rules)
     return True
 
 
@@ -450,7 +464,9 @@ def rollout_lock(check):
 
 def main(options):
     statuses = {}
-    changed = False
+    pam_changed = False
+    pam_changed_rules = set()
+    changed_rules = set()
     smartcard = bool(options["enabled"].get("V-230372") and options["smartcard_ready"])
     with rollout_lock(options["check"]):
         if smartcard:
@@ -468,29 +484,44 @@ def main(options):
         backup = ""
         card_pam = False
         try:
-            changed, card_pam, backup = update_pam(options, statuses, smartcard)
+            pam_changed, card_pam, backup = update_pam(options, statuses, smartcard, pam_changed_rules)
         except (OSError, ValueError) as error:
             for rule in tuple(PAM_CONTROLS) + ("V-230372",):
                 if options["enabled"].get(rule):
                     statuses.setdefault(rule, "Review: {}".format(error))
         try:
-            changed = update_sssd(options, statuses, card_pam) or changed
+            update_sssd(options, statuses, card_pam, changed_rules)
         except (OSError, ValueError, configparser.Error) as error:
-            if smartcard and backup:
-                result = command("authselect", "backup-restore", backup)
-                for rule in PAM_CONTROLS:
-                    if rule in statuses and statuses[rule].startswith("Active PAM"):
-                        statuses[rule] = ("Review: authselect backup restored after SSSD failure"
-                                          if result.returncode == 0 else
-                                          "Review: authselect rollback failed; check the PAM stack")
+            sssd_status = "Review: SSSD remediation failed: {}".format(error)
             for rule in ("V-230376", "V-230274", "V-230372"):
                 if options["enabled"].get(rule):
-                    statuses[rule] = "Review: SSSD remediation failed: {}".format(error)
+                    statuses[rule] = sssd_status
+            if smartcard and backup:
+                try:
+                    restored = command("authselect", "backup-restore", backup).returncode == 0
+                except OSError:
+                    restored = False
+                pam_changed = not restored
+                rollback_status = ("Review: authselect backup restored after SSSD failure" if restored else
+                                   "Review: authselect rollback failed; check the PAM stack")
+                for rule in pam_changed_rules.intersection(PAM_CONTROLS):
+                    statuses[rule] = rollback_status
+                if not restored:
+                    statuses["V-230372"] += ". " + rollback_status
+                pam_changed_rules.clear()
+            elif smartcard and options["check"] and pam_changed:
+                for rule in pam_changed_rules.intersection(PAM_CONTROLS):
+                    statuses[rule] = sssd_status
+                pam_changed = False
+                pam_changed_rules.clear()
         try:
-            changed = update_sudo(options, statuses) or changed
+            if update_sudo(options, statuses):
+                changed_rules.add("V-230271")
         except (OSError, ValueError) as error:
             statuses["V-230271"] = "Review: sudoers remediation failed: {}".format(error)
-    print(json.dumps({"changed": changed, "status": statuses}))
+    changed_rules.update(pam_changed_rules)
+    print(json.dumps({"changed": pam_changed or bool(changed_rules), "changed_rules": sorted(changed_rules),
+                      "status": statuses}))
 
 
 if __name__ == "__main__":

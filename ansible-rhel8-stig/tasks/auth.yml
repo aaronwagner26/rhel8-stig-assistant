@@ -41,6 +41,7 @@
           {{ stig_status | combine({'V-230229': ('Would deploy approved PEM; verify live card chain and status'
              if ansible_check_mode and stig_sssd_ca_install.changed else
              'Approved PEM in place; verify a live card chain to the intended trust anchor and status provider')}) }}
+        stig_changed_rules: "{{ stig_changed_rules + (['V-230229'] if stig_sssd_ca_install.changed else []) }}"
   rescue:
     - name: Report a failed trust bundle change
       no_log: true
@@ -83,6 +84,9 @@
 
 - name: Record authentication verification results
   no_log: true
+  vars:
+    _stig_auth_findings: "{{ stig_auth_result.stdout | trim | from_json }}"
   ansible.builtin.set_fact:
-    stig_status: "{{ stig_status | combine((stig_auth_result.stdout | trim | from_json).status) }}"
+    stig_status: "{{ stig_status | combine(_stig_auth_findings.status) }}"
+    stig_changed_rules: "{{ stig_changed_rules + _stig_auth_findings.changed_rules }}"
   when: stig_auth_result.stdout is defined
