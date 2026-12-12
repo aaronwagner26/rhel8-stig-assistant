@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 
 MAX_CHECKLIST_BYTES = 64 * 1024 * 1024
 STATUSES = {"open", "notafinding", "notapplicable", "notreviewed"}
+SEVERITY_CATEGORIES = {"high": "CAT I", "medium": "CAT II", "low": "CAT III"}
 FINDING = re.compile(r"V-\d+")
 RHEL8 = re.compile(r"\b(?:red hat enterprise linux|rhel) 8\b")
 
@@ -40,17 +41,21 @@ def display_title(value):
     return title
 
 
-def record(rows, ident, status, title):
+def record(rows, ident, status, title, severity):
     ident = string(ident).upper()
     if not FINDING.fullmatch(ident):
         raise ValueError("A RHEL 8 checklist row is missing its V-number. Re-export with rule IDs.")
     state = re.sub(r"[\s_-]+", "", string(status).lower())
     if state not in STATUSES:
         raise ValueError("Missing or unrecognized status for {}. Re-export with statuses.".format(ident))
-    previous_state, previous_title = rows.get(ident, (state, ""))
+    previous_state, previous_title, categories = rows.get(ident, (state, "", set()))
     if previous_state != state:
         raise ValueError("Conflicting checklist statuses for {}.".format(ident))
-    rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""))
+    if state == "open" and isinstance(severity, str):
+        category = SEVERITY_CATEGORIES.get(severity.strip().lower())
+        if category:
+            categories.add(category)
+    rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""), categories)
 
 
 def numbered_fields(elements, name_path, value_path):
@@ -99,7 +104,8 @@ def ckl_rows(root, folder=False):
             if known_benchmark or string(fields.get("rule_ver")).upper().startswith("RHEL-08-"):
                 if folder and len(vuln.findall("STATUS")) > 1:
                     raise ValueError("A RHEL 8 checklist row has duplicate status fields.")
-                record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"), fields.get("rule_title"))
+                record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"),
+                       fields.get("rule_title"), fields.get("severity"))
     return rows
 
 
@@ -189,7 +195,7 @@ def cklb_rows(data, folder=False):
                 raise ValueError("Invalid CKLB rule.")
             if known_benchmark or cklb_rhel_rule(rule, folder):
                 require_unique(rule)
-                record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"))
+                record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"), rule.get("severity"))
     return rows
 
 
@@ -320,9 +326,9 @@ def asset_rank(asset_ips, asset_names, target):
 
 
 def finding_selection(rows, configured, auto_enable, approved):
-    opened = {ident: title for ident, (state, title) in rows.items() if state == "open"}
-    supported_open = opened.keys() & configured.keys()
-    unsupported_open = sorted(opened.keys() - configured.keys())
+    opened = {ident for ident, (state, _, _) in rows.items() if state == "open"}
+    supported_open = opened & configured.keys()
+    unsupported_open = sorted(opened - configured.keys())
     selected = supported_open if auto_enable else {
         ident for ident in supported_open if configured[ident] or ident in approved
     }
@@ -332,8 +338,9 @@ def finding_selection(rows, configured, auto_enable, approved):
         "selected": sorted(selected),
         "held_for_review": sorted(supported_open - selected),
         "unsupported_open": unsupported_open,
-        "unsupported_open_titles": {ident: opened[ident] for ident in unsupported_open if opened[ident]},
-        "status_counts": dict(Counter(state for state, _ in rows.values())),
+        "unsupported_open_titles": {ident: rows[ident][1] for ident in unsupported_open if rows[ident][1]},
+        "unsupported_open_categories": {ident: sorted(rows[ident][2]) for ident in unsupported_open if rows[ident][2]},
+        "status_counts": dict(Counter(state for state, _, _ in rows.values())),
     }
 
 
@@ -341,6 +348,7 @@ def select_folder(folder, targets, configured, auto_enable, approved):
     folder = Path(folder).expanduser()
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("The checklist folder must be an existing directory, not a symlink.")
+    folder = folder.resolve()
     summary = {
         "files_examined": 0,
         "matched_targets": 0,
@@ -399,7 +407,7 @@ def select_folder(folder, targets, configured, auto_enable, approved):
         if not candidates:
             summary["unmatched_targets"] += 1
             result[label] = dict(finding_selection({}, configured, auto_enable, approved),
-                                 matched=False, checklist_file="", folder_summary=summary)
+                                 matched=False, checklist_file="", checklist_directory=str(folder), folder_summary=summary)
             continue
         priority = max(rank for rank, _, _, _ in candidates)
         best = [(path, identity, problem) for rank, path, identity, problem in candidates if rank == priority]
@@ -426,7 +434,8 @@ def select_folder(folder, targets, configured, auto_enable, approved):
             raise ValueError("{} ({}): {}".format(label, path.name, error)) from None
         summary["matched_targets"] += 1
         result[label] = dict(finding_selection(rows, configured, auto_enable, approved),
-                             matched=True, checklist_file=path.name, folder_summary=summary)
+                             matched=True, checklist_file=path.name, checklist_path=str(path),
+                             checklist_directory=str(folder), folder_summary=summary)
     return result
 
 
@@ -465,7 +474,7 @@ def select(options):
             if not rows:
                 raise ValueError("No RHEL 8 checklist rows with statuses were found.")
             check_asset(asset, label, endpoint, options["allow_unidentified"])
-            result[label] = finding_selection(rows, configured, auto_enable, approved)
+            result[label] = dict(finding_selection(rows, configured, auto_enable, approved), checklist_path=str(path))
         except (OSError, ValueError, TypeError, ElementTree.ParseError) as exc:
             raise ValueError("{}: {}".format(label, exc)) from None
     return result
@@ -488,11 +497,17 @@ def preview_lines(selection, targets, preview):
     by_finding = defaultdict(list)
     unmatched = []
     empty = []
-    malformed = 0
+    folder_summary = {}
+    directory = ""
+    sources = []
     for host, result in selection.items():
         endpoint = targets[host]
         label = endpoint if endpoint == host else "{} ({})".format(endpoint, host)
-        malformed = result.get("folder_summary", {}).get("malformed_files", malformed)
+        directory = result.get("checklist_directory", directory)
+        folder_summary = result.get("folder_summary", folder_summary)
+        if result.get("checklist_path") and not directory:
+            prefix = "Checklist file" if len(targets) == 1 else "Checklist file [{}]".format(label)
+            sources.append("{}: {}".format(prefix, result["checklist_path"]))
         if not result.get("matched", True):
             unmatched.append(label)
             continue
@@ -506,15 +521,22 @@ def preview_lines(selection, targets, preview):
     for ident, hosts in sorted(by_finding.items()):
         by_hosts[tuple(hosts)].append(ident)
     lines = ["Checklist preview — selected Open findings"]
+    if directory:
+        lines.extend(("", "Checklist folder: " + directory, ""))
+    elif sources:
+        lines.extend(("", *sources, ""))
     for hosts in sorted(by_hosts, key=lambda group: (-len(group), group)):
         lines.append(", ".join(hosts))
-        lines.extend("  {}  {}".format(ident, preview["titles"][ident]) for ident in by_hosts[hosts])
+        for ident in by_hosts[hosts]:
+            finding = preview["findings"][ident]
+            lines.append("  {} [{}]  {}".format(ident, finding["category"], finding["title"]))
     if empty:
         lines.append("No selected Open findings — " + ", ".join(empty))
     if unmatched:
         lines.append("No matching checklist — " + ", ".join(unmatched))
-    if malformed:
-        lines.append("Malformed checklist files skipped: {}".format(malformed))
+    if folder_summary.get("malformed_files"):
+        lines.append("Malformed checklist files skipped: {} ({})".format(
+            folder_summary["malformed_files"], ", ".join(folder_summary["malformed_file_samples"])))
     return lines
 
 

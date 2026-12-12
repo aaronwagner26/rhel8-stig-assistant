@@ -4322,6 +4322,7 @@
 
             MAX_CHECKLIST_BYTES = 64 * 1024 * 1024
             STATUSES = {"open", "notafinding", "notapplicable", "notreviewed"}
+            SEVERITY_CATEGORIES = {"high": "CAT I", "medium": "CAT II", "low": "CAT III"}
             FINDING = re.compile(r"V-\d+")
             RHEL8 = re.compile(r"\b(?:red hat enterprise linux|rhel) 8\b")
 
@@ -4348,17 +4349,21 @@
                 return title
 
 
-            def record(rows, ident, status, title):
+            def record(rows, ident, status, title, severity):
                 ident = string(ident).upper()
                 if not FINDING.fullmatch(ident):
                     raise ValueError("A RHEL 8 checklist row is missing its V-number. Re-export with rule IDs.")
                 state = re.sub(r"[\s_-]+", "", string(status).lower())
                 if state not in STATUSES:
                     raise ValueError("Missing or unrecognized status for {}. Re-export with statuses.".format(ident))
-                previous_state, previous_title = rows.get(ident, (state, ""))
+                previous_state, previous_title, categories = rows.get(ident, (state, "", set()))
                 if previous_state != state:
                     raise ValueError("Conflicting checklist statuses for {}.".format(ident))
-                rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""))
+                if state == "open" and isinstance(severity, str):
+                    category = SEVERITY_CATEGORIES.get(severity.strip().lower())
+                    if category:
+                        categories.add(category)
+                rows[ident] = (state, previous_title or (display_title(title) if state == "open" else ""), categories)
 
 
             def numbered_fields(elements, name_path, value_path):
@@ -4407,7 +4412,8 @@
                         if known_benchmark or string(fields.get("rule_ver")).upper().startswith("RHEL-08-"):
                             if folder and len(vuln.findall("STATUS")) > 1:
                                 raise ValueError("A RHEL 8 checklist row has duplicate status fields.")
-                            record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"), fields.get("rule_title"))
+                            record(rows, fields.get("vuln_num"), vuln.findtext("STATUS"),
+                                   fields.get("rule_title"), fields.get("severity"))
                 return rows
 
 
@@ -4497,7 +4503,7 @@
                             raise ValueError("Invalid CKLB rule.")
                         if known_benchmark or cklb_rhel_rule(rule, folder):
                             require_unique(rule)
-                            record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"))
+                            record(rows, rule.get("group_id"), rule.get("status"), rule.get("rule_title"), rule.get("severity"))
                 return rows
 
 
@@ -4628,9 +4634,9 @@
 
 
             def finding_selection(rows, configured, auto_enable, approved):
-                opened = {ident: title for ident, (state, title) in rows.items() if state == "open"}
-                supported_open = opened.keys() & configured.keys()
-                unsupported_open = sorted(opened.keys() - configured.keys())
+                opened = {ident for ident, (state, _, _) in rows.items() if state == "open"}
+                supported_open = opened & configured.keys()
+                unsupported_open = sorted(opened - configured.keys())
                 selected = supported_open if auto_enable else {
                     ident for ident in supported_open if configured[ident] or ident in approved
                 }
@@ -4640,8 +4646,9 @@
                     "selected": sorted(selected),
                     "held_for_review": sorted(supported_open - selected),
                     "unsupported_open": unsupported_open,
-                    "unsupported_open_titles": {ident: opened[ident] for ident in unsupported_open if opened[ident]},
-                    "status_counts": dict(Counter(state for state, _ in rows.values())),
+                    "unsupported_open_titles": {ident: rows[ident][1] for ident in unsupported_open if rows[ident][1]},
+                    "unsupported_open_categories": {ident: sorted(rows[ident][2]) for ident in unsupported_open if rows[ident][2]},
+                    "status_counts": dict(Counter(state for state, _, _ in rows.values())),
                 }
 
 
@@ -4649,6 +4656,7 @@
                 folder = Path(folder).expanduser()
                 if folder.is_symlink() or not folder.is_dir():
                     raise ValueError("The checklist folder must be an existing directory, not a symlink.")
+                folder = folder.resolve()
                 summary = {
                     "files_examined": 0,
                     "matched_targets": 0,
@@ -4707,7 +4715,7 @@
                     if not candidates:
                         summary["unmatched_targets"] += 1
                         result[label] = dict(finding_selection({}, configured, auto_enable, approved),
-                                             matched=False, checklist_file="", folder_summary=summary)
+                                             matched=False, checklist_file="", checklist_directory=str(folder), folder_summary=summary)
                         continue
                     priority = max(rank for rank, _, _, _ in candidates)
                     best = [(path, identity, problem) for rank, path, identity, problem in candidates if rank == priority]
@@ -4734,7 +4742,8 @@
                         raise ValueError("{} ({}): {}".format(label, path.name, error)) from None
                     summary["matched_targets"] += 1
                     result[label] = dict(finding_selection(rows, configured, auto_enable, approved),
-                                         matched=True, checklist_file=path.name, folder_summary=summary)
+                                         matched=True, checklist_file=path.name, checklist_path=str(path),
+                                         checklist_directory=str(folder), folder_summary=summary)
                 return result
 
 
@@ -4773,7 +4782,7 @@
                         if not rows:
                             raise ValueError("No RHEL 8 checklist rows with statuses were found.")
                         check_asset(asset, label, endpoint, options["allow_unidentified"])
-                        result[label] = finding_selection(rows, configured, auto_enable, approved)
+                        result[label] = dict(finding_selection(rows, configured, auto_enable, approved), checklist_path=str(path))
                     except (OSError, ValueError, TypeError, ElementTree.ParseError) as exc:
                         raise ValueError("{}: {}".format(label, exc)) from None
                 return result
@@ -4796,11 +4805,17 @@
                 by_finding = defaultdict(list)
                 unmatched = []
                 empty = []
-                malformed = 0
+                folder_summary = {}
+                directory = ""
+                sources = []
                 for host, result in selection.items():
                     endpoint = targets[host]
                     label = endpoint if endpoint == host else "{} ({})".format(endpoint, host)
-                    malformed = result.get("folder_summary", {}).get("malformed_files", malformed)
+                    directory = result.get("checklist_directory", directory)
+                    folder_summary = result.get("folder_summary", folder_summary)
+                    if result.get("checklist_path") and not directory:
+                        prefix = "Checklist file" if len(targets) == 1 else "Checklist file [{}]".format(label)
+                        sources.append("{}: {}".format(prefix, result["checklist_path"]))
                     if not result.get("matched", True):
                         unmatched.append(label)
                         continue
@@ -4814,15 +4829,22 @@
                 for ident, hosts in sorted(by_finding.items()):
                     by_hosts[tuple(hosts)].append(ident)
                 lines = ["Checklist preview — selected Open findings"]
+                if directory:
+                    lines.extend(("", "Checklist folder: " + directory, ""))
+                elif sources:
+                    lines.extend(("", *sources, ""))
                 for hosts in sorted(by_hosts, key=lambda group: (-len(group), group)):
                     lines.append(", ".join(hosts))
-                    lines.extend("  {}  {}".format(ident, preview["titles"][ident]) for ident in by_hosts[hosts])
+                    for ident in by_hosts[hosts]:
+                        finding = preview["findings"][ident]
+                        lines.append("  {} [{}]  {}".format(ident, finding["category"], finding["title"]))
                 if empty:
                     lines.append("No selected Open findings — " + ", ".join(empty))
                 if unmatched:
                     lines.append("No matching checklist — " + ", ".join(unmatched))
-                if malformed:
-                    lines.append("Malformed checklist files skipped: {}".format(malformed))
+                if folder_summary.get("malformed_files"):
+                    lines.append("Malformed checklist files skipped: {} ({})".format(
+                        folder_summary["malformed_files"], ", ".join(folder_summary["malformed_file_samples"])))
                 return lines
 
 
@@ -6024,82 +6046,82 @@
   gather_facts: false
   become: false
   vars:
-    # Short labels match the Finding column of FINDINGS.md.
-    _stig_finding_titles: &stig_finding_titles
-      V-230224: "Disk Encryption for Data at Rest"
-      V-244541: "Reject null passwords in password-auth"
-      V-268322: "Reject null passwords in system-auth"
-      V-230251: "Restrict SSH server MACs"
-      V-230252: "Restrict SSH server ciphers"
-      V-230264: "Verify signatures of packages from repositories"
-      V-272482: "Restrict SSH client MACs"
-      V-272483: "Restrict SSH client ciphers"
-      V-288829: "Use approved OpenSSL cryptography"
-      V-230329: "Disable unattended graphical logon"
-      V-230530: "Disable the graphical Ctrl-Alt-Delete binding"
-      V-230233: "Set sufficient shadow password hashing rounds"
-      V-230279: "Clear freed memory"
-      V-230301: "Apply nodev to non-root local partitions"
-      V-230479: "Offload audit records"
-      V-230503: "Disable USB mass storage"
-      V-244546: "Enforce an application allowlist with final deny-all"
-      V-257258: "End idle user sessions on RHEL 8.7 or newer"
-      V-272484: "Elevate sudo into the approved SELinux context"
-      V-274877: "Audit privileged cron changes"
-      V-279929: "Exit idle interactive command shells"
-      V-230287: "Restrict SSH private host key permissions"
-      V-230376: "Limit smart-card cached authentication to one day"
-      V-244528: "Disable unapproved SSH GSSAPI authentication"
-      V-244533: "Enable pam_faillock in system-auth"
-      V-244534: "Enable pam_faillock in password-auth"
-      V-230271: "Require a password for privilege escalation"
-      V-230229: "Validate PKI certificate chains"
-      V-230274: "Check MFA certificate revocation status"
-      V-230372: "Use smart-card MFA for interactive accounts"
-      V-230471: "Restrict who can change audit policy"
-      V-230484: "Synchronize against approved time sources"
-      V-230504: "Use firewall deny-by-default with exceptions"
-      V-251713: "Enable the password complexity module in system-auth"
-      V-288831: "Audit successful and unsuccessful useradd usage"
-      V-230327: "Ensure local files have valid group owners"
-      V-244544: "Run a host firewall"
-      V-230326: "Ensure local files have valid user owners"
-      V-250317: "Disable IPv4 forwarding unless a router"
-      V-230243: "Set the sticky bit on public directories"
-      V-244531: "Restrict interactive home directory contents to 0750 or less"
-      V-230257: "Prevent group or world writes to system commands"
-      V-244545: "Enable fapolicyd"
-      V-230302: "Prevent execution on filesystems containing user homes"
-      V-230316: "Configure redundant DNS resolvers"
-      V-230318: "Use approved owners for world-writable directories"
-      V-230319: "Use approved groups for world-writable directories"
-      V-230322: "Group-own each local interactive home by the owner's primary group"
-      V-230351: "Lock the session when the smart card is removed"
-      V-230492: "Prevent packages from being installed from EPEL"
-      V-230560: "Keep iprutils only where mission essential"
-      V-230561: "Keep tuned only where mission essential"
-      V-244519: "Show the required graphical login banner"
-      V-244532: "Group-own local interactive home contents by groups the owner belongs to"
-      V-244536: "Hide the user list at graphical login"
-      V-251718: "Use a text default target unless graphical boot is approved"
-      V-230494: "Disable ATM"
-      V-230495: "Disable CAN"
-      V-230496: "Disable SCTP"
-      V-230497: "Disable TIPC"
-      V-230498: "Disable cramfs mounts"
-      V-230499: "Disable IEEE 1394 FireWire"
-      V-230223: "Use the systemwide FIPS cryptographic policy"
-      V-230234: "Require UEFI GRUB maintenance authentication"
-      V-288830: "Make sshd inherit the systemwide crypto policy"
-      V-230226: "Set the approved graphical logon notice text"
-      V-230306: "Prevent execution on imported NFS filesystems"
-      V-230307: "Ignore special devices on imported NFS filesystems"
-      V-230308: "Ignore setuid and setgid bits on imported NFS filesystems"
-      V-230352: "Lock idle GNOME sessions within 10 minutes"
-      V-230524: "Block unauthorized USB peripherals"
-      V-244525: "Close unresponsive SSH sessions within 10 minutes"
-      V-244553: "Ignore IPv4 ICMP redirects"
-      V-284947: "Enable IPv4 reverse-path filtering on new interfaces"
+    # Titles and categories match the RHEL 8 V2R9 entries in FINDINGS.md.
+    _stig_finding_metadata: &stig_finding_metadata
+      V-230224: {title: "Disk Encryption for Data at Rest", category: "CAT I"}
+      V-244541: {title: "Reject null passwords in password-auth", category: "CAT I"}
+      V-268322: {title: "Reject null passwords in system-auth", category: "CAT I"}
+      V-230251: {title: "Restrict SSH server MACs", category: "CAT I"}
+      V-230252: {title: "Restrict SSH server ciphers", category: "CAT I"}
+      V-230264: {title: "Verify signatures of packages from repositories", category: "CAT I"}
+      V-272482: {title: "Restrict SSH client MACs", category: "CAT I"}
+      V-272483: {title: "Restrict SSH client ciphers", category: "CAT I"}
+      V-288829: {title: "Use approved OpenSSL cryptography", category: "CAT I"}
+      V-230329: {title: "Disable unattended graphical logon", category: "CAT I"}
+      V-230530: {title: "Disable the graphical Ctrl-Alt-Delete binding", category: "CAT I"}
+      V-230233: {title: "Set sufficient shadow password hashing rounds", category: "CAT II"}
+      V-230279: {title: "Clear freed memory", category: "CAT II"}
+      V-230301: {title: "Apply nodev to non-root local partitions", category: "CAT II"}
+      V-230479: {title: "Offload audit records", category: "CAT II"}
+      V-230503: {title: "Disable USB mass storage", category: "CAT II"}
+      V-244546: {title: "Enforce an application allowlist with final deny-all", category: "CAT II"}
+      V-257258: {title: "End idle user sessions on RHEL 8.7 or newer", category: "CAT II"}
+      V-272484: {title: "Elevate sudo into the approved SELinux context", category: "CAT II"}
+      V-274877: {title: "Audit privileged cron changes", category: "CAT II"}
+      V-279929: {title: "Exit idle interactive command shells", category: "CAT II"}
+      V-230287: {title: "Restrict SSH private host key permissions", category: "CAT II"}
+      V-230376: {title: "Limit smart-card cached authentication to one day", category: "CAT II"}
+      V-244528: {title: "Disable unapproved SSH GSSAPI authentication", category: "CAT II"}
+      V-244533: {title: "Enable pam_faillock in system-auth", category: "CAT II"}
+      V-244534: {title: "Enable pam_faillock in password-auth", category: "CAT II"}
+      V-230271: {title: "Require a password for privilege escalation", category: "CAT II"}
+      V-230229: {title: "Validate PKI certificate chains", category: "CAT II"}
+      V-230274: {title: "Check MFA certificate revocation status", category: "CAT II"}
+      V-230372: {title: "Use smart-card MFA for interactive accounts", category: "CAT II"}
+      V-230471: {title: "Restrict who can change audit policy", category: "CAT II"}
+      V-230484: {title: "Synchronize against approved time sources", category: "CAT II"}
+      V-230504: {title: "Use firewall deny-by-default with exceptions", category: "CAT II"}
+      V-251713: {title: "Enable the password complexity module in system-auth", category: "CAT II"}
+      V-288831: {title: "Audit successful and unsuccessful useradd usage", category: "CAT II"}
+      V-230327: {title: "Ensure local files have valid group owners", category: "CAT II"}
+      V-244544: {title: "Run a host firewall", category: "CAT II"}
+      V-230326: {title: "Ensure local files have valid user owners", category: "CAT II"}
+      V-250317: {title: "Disable IPv4 forwarding unless a router", category: "CAT II"}
+      V-230243: {title: "Set the sticky bit on public directories", category: "CAT II"}
+      V-244531: {title: "Restrict interactive home directory contents to 0750 or less", category: "CAT II"}
+      V-230257: {title: "Prevent group or world writes to system commands", category: "CAT II"}
+      V-244545: {title: "Enable fapolicyd", category: "CAT II"}
+      V-230302: {title: "Prevent execution on filesystems containing user homes", category: "CAT II"}
+      V-230316: {title: "Configure redundant DNS resolvers", category: "CAT II"}
+      V-230318: {title: "Use approved owners for world-writable directories", category: "CAT II"}
+      V-230319: {title: "Use approved groups for world-writable directories", category: "CAT II"}
+      V-230322: {title: "Group-own each local interactive home by the owner's primary group", category: "CAT II"}
+      V-230351: {title: "Lock the session when the smart card is removed", category: "CAT II"}
+      V-230492: {title: "Prevent packages from being installed from EPEL", category: "CAT II"}
+      V-230560: {title: "Keep iprutils only where mission essential", category: "CAT II"}
+      V-230561: {title: "Keep tuned only where mission essential", category: "CAT II"}
+      V-244519: {title: "Show the required graphical login banner", category: "CAT II"}
+      V-244532: {title: "Group-own local interactive home contents by groups the owner belongs to", category: "CAT II"}
+      V-244536: {title: "Hide the user list at graphical login", category: "CAT II"}
+      V-251718: {title: "Use a text default target unless graphical boot is approved", category: "CAT II"}
+      V-230494: {title: "Disable ATM", category: "CAT III"}
+      V-230495: {title: "Disable CAN", category: "CAT III"}
+      V-230496: {title: "Disable SCTP", category: "CAT III"}
+      V-230497: {title: "Disable TIPC", category: "CAT III"}
+      V-230498: {title: "Disable cramfs mounts", category: "CAT III"}
+      V-230499: {title: "Disable IEEE 1394 FireWire", category: "CAT III"}
+      V-230223: {title: "Use the systemwide FIPS cryptographic policy", category: "CAT I"}
+      V-230234: {title: "Require UEFI GRUB maintenance authentication", category: "CAT I"}
+      V-288830: {title: "Make sshd inherit the systemwide crypto policy", category: "CAT I"}
+      V-230226: {title: "Set the approved graphical logon notice text", category: "CAT II"}
+      V-230306: {title: "Prevent execution on imported NFS filesystems", category: "CAT II"}
+      V-230307: {title: "Ignore special devices on imported NFS filesystems", category: "CAT II"}
+      V-230308: {title: "Ignore setuid and setgid bits on imported NFS filesystems", category: "CAT II"}
+      V-230352: {title: "Lock idle GNOME sessions within 10 minutes", category: "CAT II"}
+      V-230524: {title: "Block unauthorized USB peripherals", category: "CAT II"}
+      V-244525: {title: "Close unresponsive SSH sessions within 10 minutes", category: "CAT II"}
+      V-244553: {title: "Ignore IPv4 ICMP redirects", category: "CAT II"}
+      V-284947: {title: "Enable IPv4 reverse-path filtering on new interfaces", category: "CAT II"}
     # Count completion only for messages that explicitly confirm the playbook's check.
     # Any new or unrecognized message falls into Needs review.
     _stig_completion_patterns:
@@ -6145,7 +6167,8 @@
       ansible.builtin.set_fact:
         _stig_summary: |-
           {%- set report = namespace(targets=[], ids=[], lines=[], unmatched=[], incomplete=[],
-                                    pending=[], activated=[], folder={}, findings_shown=false) -%}
+                                    pending=[], activated=[], directory='', sources=[], folder={}, findings_shown=false) -%}
+          {%- set show_unselected = stig_summary_show_unselected | default(false) | bool -%}
           {%- set status_labels = {'fixed': 'Fixed', 'satisfied': 'Already satisfied',
                 'skipped': 'Skipped', 'review': 'Needs review', 'planned': 'Would change'} -%}
           {%- set _ = report.lines.extend([
@@ -6156,6 +6179,17 @@
             {%- set endpoint = target.ansible_host | default(host, true) | string -%}
             {%- set label = endpoint if endpoint == host else endpoint ~ ' (' ~ host ~ ')' -%}
             {%- set checklist = target.stig_ckl_result | default({}) -%}
+            {%- set directory = checklist.get('checklist_directory', '') -%}
+            {%- set path = checklist.get('checklist_path', '') -%}
+            {%- if directory -%}
+              {%- set report.directory = directory -%}
+            {%- endif -%}
+            {%- if path and (not directory or show_unselected) -%}
+              {%- set prefix = 'Checklist file' if ansible_play_hosts_all | length == 1
+                    else 'Checklist file [' ~ label ~ ']' -%}
+              {%- set selection = ' (' ~ checklist.selection_mode ~ ')' if show_unselected else '' -%}
+              {%- set _ = report.sources.append(prefix ~ ': ' ~ path ~ selection) -%}
+            {%- endif -%}
             {%- if checklist.folder_summary is defined -%}
               {%- set report.folder = checklist.folder_summary -%}
             {%- endif -%}
@@ -6171,10 +6205,6 @@
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
                     'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
               {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
-              {%- if checklist and stig_summary_show_unselected | default(false) | bool -%}
-                {%- set _ = report.lines.append('Checklist [' ~ label ~ '] — ' ~
-                      checklist.get('checklist_file', 'Explicit checklist assignment') ~ ' (' ~ checklist.selection_mode ~ ')') -%}
-              {%- endif -%}
               {%- if target._stig_reboot_complete | default(false) | bool -%}
                 {%- set _ = report.activated.append(label) -%}
               {%- elif target.stig_reboot_required | bool -%}
@@ -6185,17 +6215,14 @@
           {%- if report.targets -%}
             {%- set _ = report.lines.append('Targets with results: ' ~ (report.targets | map(attribute='label') | join(', '))) -%}
           {%- endif -%}
-          {%- if report.folder -%}
-            {%- set counts = [] -%}
-            {%- for key, value in report.folder | dictsort -%}
-              {%- if value is number -%}
-                {%- set _ = counts.append((key | replace('_', ' ')) ~ '=' ~ value) -%}
-              {%- endif -%}
-            {%- endfor -%}
-            {%- set _ = report.lines.append('Checklist folder: ' ~ (counts | join(', '))) -%}
-            {%- if report.folder.malformed_file_samples | default([]) -%}
-              {%- set _ = report.lines.append('Malformed checklist samples: ' ~ (report.folder.malformed_file_samples | join(', '))) -%}
-            {%- endif -%}
+          {%- if report.directory -%}
+            {%- set _ = report.lines.append('Checklist folder: ' ~ report.directory) -%}
+          {%- endif -%}
+          {%- set _ = report.lines.extend(report.sources) -%}
+          {%- if report.folder.get('malformed_files', 0) -%}
+            {%- set samples = report.folder.get('malformed_file_samples', []) -%}
+            {%- set _ = report.lines.append('Malformed checklist files skipped: ' ~ report.folder.malformed_files ~
+                  (' (' ~ (samples | join(', ')) ~ ')' if samples else '')) -%}
           {%- endif -%}
           {%- if report.unmatched -%}
             {%- set _ = report.lines.append('No matching RHEL 8 checklist: ' ~ (report.unmatched | join(', '))) -%}
@@ -6205,7 +6232,7 @@
           {%- endif -%}
           {%- set _ = report.lines.extend(['', 'Findings', '--------']) -%}
           {%- for id in report.ids | unique | sort -%}
-            {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[]) -%}
+            {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[], checklist_categories=[]) -%}
             {%- for target in report.targets -%}
               {%- set bucket = 'skipped' -%}
               {%- if id in target.results -%}
@@ -6219,6 +6246,8 @@
               {%- elif id in target.checklist.get('unsupported_open', []) -%}
                 {%- set outcome = 'Open checklist finding outside this playbook' -%}
                 {%- set title = target.checklist.get('unsupported_open_titles', {}).get(id) -%}
+                {%- set finding.checklist_categories = finding.checklist_categories +
+                      target.checklist.get('unsupported_open_categories', {}).get(id, []) -%}
                 {%- if title and title not in finding.checklist_titles -%}
                   {%- set _ = finding.checklist_titles.append(title) -%}
                 {%- endif -%}
@@ -6249,19 +6278,24 @@
                 {%- set _ = finding.buckets.update({message: finding.buckets.get(message, []) + [bucket]}) -%}
               {%- endif -%}
             {%- endfor -%}
-            {%- if finding.relevant or stig_summary_show_unselected | default(false) | bool -%}
+            {%- if finding.relevant or show_unselected -%}
               {%- set report.findings_shown = true -%}
-              {%- set title = _stig_finding_titles.get(id) or
+              {%- set metadata = _stig_finding_metadata.get(id, {}) -%}
+              {%- set title = metadata.get('title') or
                     (finding.checklist_titles[0] if finding.checklist_titles | length == 1 else '') -%}
+              {%- set checklist_categories = finding.checklist_categories | unique | list -%}
+              {%- set severity = metadata.get('category') or
+                    (checklist_categories[0] if checklist_categories | length == 1 else 'CAT unknown') -%}
               {%- for message, labels in finding.groups.items() -%}
                 {%- set buckets = finding.buckets[message] | unique | list -%}
-                {%- set category = status_labels[buckets[0]] if buckets | length == 1 else 'Mixed outcomes' -%}
+                {%- set status_label = status_labels[buckets[0]] if buckets | length == 1 else 'Mixed outcomes' -%}
                 {%- if title -%}
                   {%- set status, separator, details = message.partition('. ') -%}
                   {%- set message = status.rstrip('.') ~ ' - ' ~ title ~ (' — ' ~ details if separator else '') -%}
                 {%- endif -%}
-                {%- set status_prefix = '%-19s' | format('[' ~ category ~ ']') -%}
-                {%- set _ = report.lines.append(status_prefix ~ ' ' ~ id ~ ' [' ~ (labels | join(', ')) ~ '] — ' ~ message) -%}
+                {%- set status_prefix = '%-19s' | format('[' ~ status_label ~ ']') -%}
+                {%- set _ = report.lines.append(status_prefix ~ ' ' ~ id ~ ' [' ~ severity ~ '] [' ~
+                      (labels | join(', ')) ~ '] — ' ~ message) -%}
               {%- endfor -%}
             {%- endif -%}
           {%- endfor -%}
@@ -6327,15 +6361,21 @@
                 mode: '0644'
                 content: |
                   syntax "stig-report" "(^|/)(stig-report|stig-check|stig-preview)\.txt$"
+                  header "^(STIG summary|Checklist preview)([[:space:]]|$)"
                   color brightwhite "^(STIG summary.*|Checklist preview.*|Targets|Findings|Reboot status|Per-IP totals|-+)$"
                   color brightcyan "(^|[^[:alnum:].])([0-9]{1,3}\.){3}[0-9]{1,3}([^[:alnum:].]|$)"
                   color brightcyan "([[:xdigit:]]{1,4}:){7}[[:xdigit:]]{1,4}|(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})::(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})(%[[:alnum:]_.-]+)?"
                   color brightwhite "V-[0-9]{6}"
+                  color brightred "V-[0-9]{6}[[:blank:]]+\[CAT I\]"
+                  color brightyellow "V-[0-9]{6}[[:blank:]]+\[CAT II\]"
+                  color brightgreen "V-[0-9]{6}[[:blank:]]+\[CAT III\]"
+                  color white "[[:blank:]]+\[CAT (I|II|III|unknown)\]"
                   color brightblue "\[Fixed\]|\[?Fixed: [0-9]+\]?"
-                  color brightgreen "\[Already satisfied\]|\[?Already satisfied: [0-9]+\]?|^Reboot activation completed:"
-                  color white "\[Skipped\]|\[?Skipped: [0-9]+\]?|\[Mixed outcomes\]"
-                  color brightyellow "\[Needs review\]|\[?Needs review: [0-9]+\]?|^Reboot pending:|^No (matching .*checklist|completed results|selected Open findings)"
-                  color brightmagenta "\[Would change\]|\[?Would change: [0-9]+\]?|^Would need a reboot:"
+                  icolor brightgreen "\[?\<Already[[:blank:]]+satisfied\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot activation completed:"
+                  color cyan "\[Skipped\]|\[?Skipped: [0-9]+\]?"
+                  color brightwhite "\[Mixed outcomes\]"
+                  icolor brightyellow "\[?\<(needs?([[:blank:]]+to)?[[:blank:]]+review|review[[:blank:]]+required|requires?[[:blank:]]+review|held[[:blank:]]+for[[:blank:]]+review|manual[[:blank:]]+(review|remediation))\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot pending:|^Malformed checklist files skipped:|^No (matching .*checklist|completed results|selected Open findings)"
+                  icolor brightmagenta "\[?\<Would[[:blank:]]+change\>(:[[:blank:]]*[0-9]+)?\]?|^Would need a reboot:"
                   color brightwhite "\[?Total: [0-9]+\]?"
 
             - name: Write the plain-text STIG results
@@ -6359,7 +6399,7 @@
   strategy: linear
   vars:
     <<: *stig_standalone_vars
-    _stig_finding_titles: *stig_finding_titles
+    _stig_finding_metadata: *stig_finding_metadata
   tasks:
     - name: Preflight the checklist preview location on the Ansible controller
       block: *stig_report_preflight
@@ -6400,7 +6440,7 @@
           auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
           allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
           preview:
-            titles: "{{ _stig_finding_titles }}"
+            findings: "{{ _stig_finding_metadata }}"
             rule_groups: "{{ _stig_rule_groups }}"
             skip_network: "{{ stig_skip_network | bool }}"
             run_tags: "{{ ansible_run_tags }}"
