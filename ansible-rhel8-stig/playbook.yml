@@ -26,12 +26,12 @@
           block:
             - name: Create the report directory if needed
               ansible.builtin.file:
-                path: "{{ stig_report_dir | default('/opt/ansible') }}"
+                path: "{{ stig_report_dir | default('/opt/ansible/logs') }}"
                 state: directory
 
             - name: Verify that the report directory is writable
               ansible.builtin.tempfile:
-                path: "{{ stig_report_dir | default('/opt/ansible') }}"
+                path: "{{ stig_report_dir | default('/opt/ansible/logs') }}"
                 prefix: .stig-write-test-
               changed_when: false
               register: _stig_report_probe
@@ -41,13 +41,37 @@
                 path: "{{ _stig_report_probe.path }}"
                 state: absent
               changed_when: false
+
+            - name: Install Nano highlighting for STIG report files
+              diff: false
+              ansible.builtin.copy:
+                dest: "{{ [(stig_report_dir | default('/opt/ansible')), 'stig-report.nanorc'] | path_join }}"
+                mode: '0644'
+                content: |
+                  syntax "stig-report" "(^|/)([A-Za-z0-9_-]+-)?stig-(report|check|preview)(-[a-z0-9_]+-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}Z)?\.txt$"
+                  header "^(STIG summary|Checklist preview)([[:space:]]|$)"
+                  color brightwhite "^(STIG summary.*|Checklist preview.*|Targets|Findings|Reboot status|Per-IP totals|-+)$"
+                  color brightcyan "(^|[^[:alnum:].])([0-9]{1,3}\.){3}[0-9]{1,3}([^[:alnum:].]|$)"
+                  color brightcyan "([[:xdigit:]]{1,4}:){7}[[:xdigit:]]{1,4}|(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})::(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})(%[[:alnum:]_.-]+)?"
+                  color brightwhite "V-[0-9]{6}"
+                  color brightred "V-[0-9]{6}[[:blank:]]+\[CAT I\]"
+                  color brightyellow "V-[0-9]{6}[[:blank:]]+\[CAT II\]"
+                  color brightgreen "V-[0-9]{6}[[:blank:]]+\[CAT III\]"
+                  color white "[[:blank:]]+\[CAT (I|II|III|unknown)\]"
+                  color brightblue "\[Fixed\]|\[?Fixed: [0-9]+\]?"
+                  icolor brightgreen "\[?\<Already[[:blank:]]+satisfied\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot activation completed:"
+                  color cyan "\[Skipped\]|\[?Skipped: [0-9]+\]?"
+                  color brightwhite "\[Mixed outcomes\]"
+                  icolor brightyellow "\[?\<(needs?([[:blank:]]+to)?[[:blank:]]+review|review[[:blank:]]+required|requires?[[:blank:]]+review|held[[:blank:]]+for[[:blank:]]+review|manual[[:blank:]]+(review|remediation))\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot pending:|^Malformed checklist files skipped:|^No (matching .*checklist|completed results|selected Open findings)"
+                  icolor brightmagenta "\[?\<Would[[:blank:]]+change\>(:[[:blank:]]*[0-9]+)?\]?|^Would need a reboot:"
+                  color brightwhite "\[?Total: [0-9]+\]?"
           rescue:
             - name: Report a controller directory error before making target changes
               ansible.builtin.fail:
                 msg: >-
-                  Cannot write the STIG report under {{ stig_report_dir | default('/opt/ansible') }}
-                  on the Ansible controller. Use a writable stig_report_dir or enable
-                  local sudo with -e stig_report_become=true.
+                  Cannot write the STIG report under {{ stig_report_dir | default('/opt/ansible/logs') }}
+                  or its Nano rules under {{ stig_report_dir | default('/opt/ansible') }} on the Ansible controller.
+                  Use a writable stig_report_dir or enable local sudo with -e stig_report_become=true.
 
     - name: Select open findings from the supplied checklists
       ansible.builtin.import_tasks: tasks/checklist.yml
@@ -515,15 +539,21 @@
     - name: Save the final STIG report on the Ansible controller
       vars:
         _stig_report_lines: "{{ _stig_summary }}"
-        _stig_report_filename: "{{ 'stig-check.txt' if ansible_check_mode else 'stig-report.txt' }}"
+        _stig_report_kind: "{{ 'stig-check' if ansible_check_mode else 'stig-report' }}"
       block: &stig_write_report
-        - name: Write the STIG report and Nano syntax on the controller
+        - name: Write a separate STIG report for this controller run
           vars:
             ansible_connection: local
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
             ansible_become: "{{ stig_report_become | default(false) | bool }}"
-            _stig_report_directory: "{{ stig_report_dir | default('/opt/ansible') }}"
-            _stig_report_path: "{{ [_stig_report_directory, _stig_report_filename] | path_join }}"
+            _stig_report_directory: "{{ stig_report_dir | default('/opt/ansible/logs') }}"
+            _stig_report_group: >-
+              {{ ([ansible_limit | default('', true), stig_targets | default('', true)]
+                  | select('in', groups) | reject('in', ['all', 'ungrouped', '_rhel8_stig_pending_reboots'])
+                  | first) | default('') }}
+            _stig_report_label: >-
+              {{ ((stig_report_prefix | default(_stig_report_group, true) | string)
+                  | regex_replace('[^A-Za-z0-9_-]+', '-'))[:64] | regex_replace('^[-_]+|[-_]+$', '') }}
             _stig_report_newline: "\n"
             _stig_report_controls: '[\x00-\x1f\x7f-\x9f]'
           delegate_to: localhost
@@ -532,43 +562,38 @@
           run_once: true
           tags: [always]
           block:
-            - name: Install Nano highlighting for STIG report files
-              diff: false
-              ansible.builtin.copy:
-                dest: "{{ [_stig_report_directory, 'stig-report.nanorc'] | path_join }}"
-                mode: '0644'
-                content: |
-                  syntax "stig-report" "(^|/)(stig-report|stig-check|stig-preview)\.txt$"
-                  header "^(STIG summary|Checklist preview)([[:space:]]|$)"
-                  color brightwhite "^(STIG summary.*|Checklist preview.*|Targets|Findings|Reboot status|Per-IP totals|-+)$"
-                  color brightcyan "(^|[^[:alnum:].])([0-9]{1,3}\.){3}[0-9]{1,3}([^[:alnum:].]|$)"
-                  color brightcyan "([[:xdigit:]]{1,4}:){7}[[:xdigit:]]{1,4}|(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})::(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})(%[[:alnum:]_.-]+)?"
-                  color brightwhite "V-[0-9]{6}"
-                  color brightred "V-[0-9]{6}[[:blank:]]+\[CAT I\]"
-                  color brightyellow "V-[0-9]{6}[[:blank:]]+\[CAT II\]"
-                  color brightgreen "V-[0-9]{6}[[:blank:]]+\[CAT III\]"
-                  color white "[[:blank:]]+\[CAT (I|II|III|unknown)\]"
-                  color brightblue "\[Fixed\]|\[?Fixed: [0-9]+\]?"
-                  icolor brightgreen "\[?\<Already[[:blank:]]+satisfied\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot activation completed:"
-                  color cyan "\[Skipped\]|\[?Skipped: [0-9]+\]?"
-                  color brightwhite "\[Mixed outcomes\]"
-                  icolor brightyellow "\[?\<(needs?([[:blank:]]+to)?[[:blank:]]+review|review[[:blank:]]+required|requires?[[:blank:]]+review|held[[:blank:]]+for[[:blank:]]+review|manual[[:blank:]]+(review|remediation))\>(:[[:blank:]]*[0-9]+)?\]?|^Reboot pending:|^Malformed checklist files skipped:|^No (matching .*checklist|completed results|selected Open findings)"
-                  icolor brightmagenta "\[?\<Would[[:blank:]]+change\>(:[[:blank:]]*[0-9]+)?\]?|^Would need a reboot:"
-                  color brightwhite "\[?Total: [0-9]+\]?"
+            - name: Reserve a unique STIG report filename
+              ansible.builtin.tempfile:
+                state: file
+                path: "{{ _stig_report_directory }}"
+                prefix: "{{ (_stig_report_label ~ '-' if _stig_report_label else '') ~ _stig_report_kind ~ '-' }}"
+                suffix: "-{{ now(utc=true, fmt='%Y-%m-%d_%H%MZ') }}.txt"
+              register: _stig_report_file
 
-            - name: Write the plain-text STIG results
-              no_log: true
-              diff: false
-              ansible.builtin.copy:
-                dest: "{{ _stig_report_path }}"
-                mode: "{{ stig_report_mode | default('0644') }}"
-                content: >-
-                  {{ (_stig_report_lines | map('regex_replace', _stig_report_controls, ' ') |
-                      join(_stig_report_newline)) ~ _stig_report_newline }}
+            - name: Save and verify the controller report write
+              block:
+                - name: Write the plain-text STIG results
+                  no_log: true
+                  diff: false
+                  ansible.builtin.copy:
+                    dest: "{{ _stig_report_file.path }}"
+                    mode: "{{ stig_report_mode | default('0644') }}"
+                    content: >-
+                      {{ (_stig_report_lines | map('regex_replace', _stig_report_controls, ' ') |
+                          join(_stig_report_newline)) ~ _stig_report_newline }}
+              rescue:
+                - name: Remove the incomplete report reservation
+                  ansible.builtin.file:
+                    path: "{{ _stig_report_file.path }}"
+                    state: absent
+
+                - name: Report the controller write failure
+                  ansible.builtin.fail:
+                    msg: "Could not save the STIG report at {{ _stig_report_file.path }} on the Ansible controller."
 
             - name: Show the saved STIG report path
               ansible.builtin.debug:
-                msg: "Review the STIG results at {{ _stig_report_path }} on the Ansible controller."
+                msg: "Review the STIG results at {{ _stig_report_file.path }} on the Ansible controller."
 
 - name: Preview checklist selections on the controller
   hosts: "{{ 'rhel8' if stig_ckl_preview | default(false) | bool else 'all:!all' }}"
@@ -629,7 +654,7 @@
       when: _stig_preview_result.rc | default(1) == 0
       vars:
         _stig_report_lines: "{{ _stig_preview_result.stdout | from_json }}"
-        _stig_report_filename: stig-preview.txt
+        _stig_report_kind: stig-preview
       block: *stig_write_report
 
     - name: Report checklist selection errors

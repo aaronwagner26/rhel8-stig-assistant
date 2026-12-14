@@ -52,7 +52,7 @@ Checklist mode automatically turns on every supported Open finding for that host
 
 ### Preview the checklist selection
 
-Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and save one compact list to `/opt/ansible/stig-preview.txt`. The playbook prints the path after saving and makes zero remote connections in preview mode. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
+Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and save a timestamped `stig-preview` report under `/opt/ansible/logs`. The playbook prints the path after saving and makes zero remote connections in preview mode. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
 
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
@@ -73,12 +73,14 @@ The report has separate sections for targets, findings, per-IP totals, and any p
 
 The per-IP totals count each in-scope finding once. Checklist runs count Open findings only, including Open findings held for review or outside the playbook. Runs without a checklist count all configured switches. **Fixed** means the finding changed on this run and passed the applicable playbook checks. **Already satisfied** means those checks passed without a change. **Skipped** covers findings disabled for the run, excluded by tags, or detected as inapplicable. **Needs review** includes manual work, partial results, and settings still awaiting activation or validation. Check mode reports **Would change** separately and records zero fixes. Each host without a matching checklist is labeled as having no totals. Use a fresh scan to verify closure against the benchmark.
 
-The playbook saves the latest report for each run mode on the Ansible controller and prints its path. It writes `/opt/ansible/stig-report.txt` for an apply, `/opt/ansible/stig-check.txt` for `--check`, and `/opt/ansible/stig-preview.txt` for checklist preview. Check mode still writes the controller report. Each report defaults to mode `0644` and may contain internal IPs and configuration details. Set `-e stig_report_mode=0640` or `-e stig_report_mode=0600` to restrict access. The controller account needs write access to the directory. Set `-e stig_report_dir=/absolute/path` for a different directory or `-e stig_report_become=true` to use sudo on the controller.
+Each run saves a new report under `/opt/ansible/logs` on the Ansible controller and prints its path. Filenames include `stig-report` for apply, `stig-check` for `--check`, or `stig-preview` for checklist preview. The controller adds a unique suffix before the UTC date and time to preserve reports from runs in the same minute. For example, `--limit web` can produce `web-stig-check-a3v5k9dw-2026-12-14_1530Z.txt`. An exact inventory group passed in `--limit` or `stig_targets` supplies the optional prefix. Set `-e stig_report_prefix=pilot` to supply your own. Filenames use letters, digits, hyphens, and underscores, with the prefix capped at 64 characters.
 
-The playbook writes the syntax rules to `/opt/ansible/stig-report.nanorc`. On Nano versions that support `--rcfile`, open the report in view mode with the generated rules.
+Each report defaults to mode `0644` and may contain internal IPs and configuration details. Set `-e stig_report_mode=0640` or `-e stig_report_mode=0600` to restrict access. Set `-e stig_report_dir=/absolute/path` for a different directory or `-e stig_report_become=true` to use sudo on the controller.
+
+The default Nano syntax file is `/opt/ansible/stig-report.nanorc`. With a custom `stig_report_dir`, the syntax file is saved in that directory. On Nano versions that support `--rcfile`, open the exact report path printed by the playbook in view mode with the generated rules.
 
 ```bash
-nano --rcfile=/opt/ansible/stig-report.nanorc -v -Y stig-report /opt/ansible/stig-report.txt
+nano --rcfile=/opt/ansible/stig-report.nanorc -v -Y stig-report /opt/ansible/logs/web-stig-check-a3v5k9dw-2026-12-14_1530Z.txt
 ```
 
 To use Nano without extra flags, add `include "/opt/ansible/stig-report.nanorc"` once to your active Nano config, typically `~/.nanorc`. Then open the path printed by the playbook with `nano`. Finding IDs are red for CAT I, yellow for CAT II, and green for CAT III. **Already satisfied** is green, **Needs review** is yellow, **Would change** is magenta, and **Fixed** is blue. The colors apply to the outcome labels and per-IP totals, and common review phrases are highlighted in finding details. [GNU Nano syntax highlighting](https://www.nano-editor.org/dist/latest/nanorc.5.html#SYNTAX_HIGHLIGHTING)
