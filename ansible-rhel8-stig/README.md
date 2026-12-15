@@ -2,6 +2,8 @@
 
 This bundle covers 74 selected RHEL 8 STIG V2R9 findings. [FINDINGS.md](FINDINGS.md) lists each finding, its default, and the evidence or site input it needs. The playbook targets RHEL 8 over SSH and processes one host at a time. The final STIG summary groups IPs with matching outcomes.
 
+For local checks and fixes for 13 selected findings, see the [one-line Bash commands](BASH-COMMANDS.md).
+
 ## Run from the Ansible server
 
 Use a Linux Ansible controller, an account that can become root, and a managed Python supported by your installed ansible-core. Current ansible-core releases may require a newer managed Python than RHEL 8's original platform Python. For example, on RHEL 8.10 with Python 3.12 installed, set the inventory interpreter to `/usr/bin/python3.12`. The play uses ansible-core modules and the bundled helpers. [Ansible's version matrix](https://docs.ansible.com/projects/ansible/latest/reference_appendices/release_and_maintenance.html) · [Red Hat's Python availability guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/installing-and-using-dynamic-programming-languages_configuring-basic-system-settings)
