@@ -189,7 +189,7 @@ stig_usbguard_activation_approved: false
 stig_grub_password_reviewed: false
 stig_grub_password: ""
 
-# Task groups used to apply the same Ansible tag filtering in checklist previews.
+# Finding IDs handled by each task group.
 _stig_rule_groups:
   platform: [V-230264, V-230329, V-230233, V-230279, V-279929, V-230530, V-257258, V-230234]
   audit: [V-274877, V-288831, V-230471, V-230479]
@@ -200,3 +200,13 @@ _stig_rule_groups:
   auth: [V-230229, V-244541, V-268322, V-244533, V-244534, V-251713, V-230376,
          V-230274, V-230372, V-230271, V-272484]
   system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]
+
+# Omit skipped IDs from the task tags so they cannot suppress sibling findings in a shared group.
+_stig_rule_tags: |-
+  {%- set skipped = ansible_skip_tags | default([]) | map('upper') | list -%}
+  {%- set tags = {} -%}
+  {%- for group, ids in _stig_rule_groups.items() -%}
+    {%- set available = ids | reject('in', skipped) | list -%}
+    {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list)}) -%}
+  {%- endfor -%}
+  {{- tags -}}

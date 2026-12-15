@@ -482,17 +482,19 @@ def select(options):
 
 def preview_lines(selection, targets, preview):
     run_tags = set(preview["run_tags"])
+    run_id_tags = {tag.upper() for tag in run_tags}
     skip_tags = set(preview["skip_tags"])
     skip_id_tags = {tag.upper() for tag in skip_tags}
-    skip_group_tags = {tag.lower() for tag in skip_tags}.intersection({"network", "fapolicyd"})
+    skip_group_tags = {tag.lower() for tag in skip_tags}
     if preview["skip_network"]:
         skip_group_tags.add("network")
     allowed = {
         ident for group, ids in preview["rule_groups"].items()
-        if (run_tags.intersection({"all", "tagged"}) or group in run_tags)
-        and group not in skip_tags and group not in skip_group_tags
+        if group not in skip_group_tags
         and not skip_tags.intersection({"all", "tagged"})
-        for ident in ids if ident not in skip_id_tags
+        for ident in ids
+        if (run_tags.intersection({"all", "tagged"}) or group in run_tags or ident in run_id_tags)
+        and ident not in skip_id_tags
     }
     by_finding = defaultdict(list)
     unmatched = []

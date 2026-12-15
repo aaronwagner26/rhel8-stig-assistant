@@ -131,13 +131,22 @@
 
 - name: Identify selected findings excluded by the run options
   ansible.builtin.set_fact:
+    stig_tag_scope: "{{ _stig_tag_scope }}"
     stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
   vars:
+    _stig_run_tags: "{{ ansible_run_tags | default(['all']) }}"
+    _stig_run_ids: "{{ _stig_run_tags | map('upper') | select('match', '^V-[0-9]+$') | list }}"
+    _stig_tag_scope: >-
+      {{ ((_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_run_tags)
+            | map(attribute='value') | flatten) + _stig_run_ids) | unique | list
+         if _stig_run_ids and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
     _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
     _stig_excluded_ids: >-
       {{ (_stig_skip_tags | map('upper') | list) +
-         (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) +
-         (['V-244545', 'V-244546'] if 'fapolicyd' in _stig_skip_tags else []) }}
+         (_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_skip_tags)
+           | map(attribute='value') | flatten) +
+         (_stig_network_ids if stig_skip_network | bool else []) +
+         (_stig_enabled_ids | difference(_stig_tag_scope) if _stig_tag_scope else []) }}
     _stig_enabled_ids: >-
       {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
   tags: [always]

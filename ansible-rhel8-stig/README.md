@@ -61,11 +61,18 @@ ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
 
 Each selected finding appears once, under the IPs that selected it. A target with no match or no selected findings is listed on a single status line. The preview shows which findings the remediation run would evaluate. Whether a finding changes depends on the host, its prerequisites, and any required approvals. Use `--check` on the regular remediation command for a host-level dry run.
 
-## Skip network work or one finding
+## Run or skip specific findings
+
+Use `--tags V-230494` to run one finding, or pass several IDs as a comma-separated list. Group tags and V-number tags can be combined. In a V-number-tagged run, the report shows the requested findings and any explicitly requested groups. Checklist selection, configured switches, and per-finding prerequisites still apply. Add `--check` to see the findings and proposed changes in the normal `stig-check` report. The playbook prints the saved report path after a successful run.
+
+```bash
+ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
+  --limit HOST_OR_GROUP --check --tags V-230233
+```
 
 Append `--skip-tags network` to your existing command to skip the network group, including SSH server and client policy, crypto policy, time, DNS, firewall, forwarding, and the six protocol or module controls. If your runner exposes extra vars, set `stig_skip_network: true` or pass `-e '{"stig_skip_network":true}'` for the same exclusion. The final summary marks those findings as `Skipped by run options`. The SSH private host-key permission check is a storage task. To skip it as well, use `--skip-tags network,V-230287`.
 
-To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over checklist selection. Leave the `always` tag available for initialization and checklist processing. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
+To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over tag and checklist selection. Leave the `always` tag available for initialization, checklist processing, and report creation. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
 
 ## Read the final STIG summary
 

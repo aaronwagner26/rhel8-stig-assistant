@@ -102,31 +102,31 @@
   tasks:
     - name: Validate repositories and configure selected OS controls
       ansible.builtin.import_tasks: tasks/platform.yml
-      tags: [platform]
+      tags: "{{ _stig_rule_tags.platform }}"
 
     - name: Configure auditing before application allowlisting
       ansible.builtin.import_tasks: tasks/audit.yml
-      tags: [audit]
+      tags: "{{ _stig_rule_tags.audit }}"
 
     - name: Apply selected storage and file controls
       ansible.builtin.import_tasks: tasks/storage.yml
-      tags: [storage]
+      tags: "{{ _stig_rule_tags.storage }}"
 
     - name: Apply selected SSH, network, crypto, and time controls
       ansible.builtin.import_tasks: tasks/network.yml
-      tags: [network]
+      tags: "{{ _stig_rule_tags.network }}"
 
     - name: Apply selected application allowlisting controls
       ansible.builtin.import_tasks: tasks/fapolicyd.yml
-      tags: [fapolicyd]
+      tags: "{{ _stig_rule_tags.fapolicyd }}"
 
     - name: Apply selected identity controls
       ansible.builtin.import_tasks: tasks/auth.yml
-      tags: [auth]
+      tags: "{{ _stig_rule_tags.auth }}"
 
     - name: Apply reviewed desktop, package, and boot-target controls
       ansible.builtin.import_tasks: tasks/additional_system.yml
-      tags: [system]
+      tags: "{{ _stig_rule_tags.system }}"
 
   handlers:
     - name: Restart systemd-logind
@@ -402,11 +402,18 @@
             {%- else -%}
               {%- set scope = checklist.get('selected', []) + checklist.get('held_for_review', []) +
                     checklist.get('unsupported_open', []) if checklist else target.stig_run_enabled | list -%}
+              {%- set requested = target.stig_tag_scope | default([]) -%}
+              {%- set ids = (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- if requested -%}
+                {%- set scope = scope | intersect(requested) -%}
+                {%- set ids = ids | intersect(requested) -%}
+              {%- endif -%}
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
+                    'requested': requested,
                     'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
-              {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- set report.ids = report.ids + ids -%}
               {%- if target._stig_reboot_complete | default(false) | bool -%}
                 {%- set _ = report.activated.append(label) -%}
               {%- elif target.stig_reboot_required | bool -%}
@@ -435,7 +442,7 @@
           {%- set _ = report.lines.extend(['', 'Findings', '--------']) -%}
           {%- for id in report.ids | unique | sort -%}
             {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[], checklist_categories=[]) -%}
-            {%- for target in report.targets -%}
+            {%- for target in report.targets if not target.requested or id in target.requested -%}
               {%- set bucket = 'skipped' -%}
               {%- if id in target.results -%}
                 {%- set outcome = target.results[id] -%}
@@ -472,7 +479,7 @@
                 {%- endif -%}
                 {%- set _ = target.totals.update({bucket: target.totals[bucket] + 1}) -%}
               {%- endif -%}
-              {%- set finding.relevant = finding.relevant or outcome is not none -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none or id in target.requested -%}
               {%- if id in target.switches or outcome is not none -%}
                 {%- set message = outcome if outcome is not none
                       else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}

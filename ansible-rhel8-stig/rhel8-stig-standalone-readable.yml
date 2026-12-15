@@ -6,6 +6,7 @@
 # Add -e stig_ckl_file=/path/to/host.ckl to select Open findings for one host.
 # Add -e stig_ckl_dir=/path/to/checklists to match files against the inventory.
 # Add -e stig_ckl_preview=true to list selected Open findings without connecting.
+# Use --tags V-230494 for a targeted finding or --skip-tags V-230494 to exclude it.
 # Each run saves a timestamped report in /opt/ansible/logs on the Ansible controller.
 # Set stig_report_dir or stig_report_become=true if the controller needs a different location or sudo.
 # Checklist mode automatically enables all supported Open findings by default.
@@ -213,7 +214,7 @@
     stig_grub_password_reviewed: false
     stig_grub_password: ""
 
-    # Task groups used to apply the same Ansible tag filtering in checklist previews.
+    # Finding IDs handled by each task group.
     _stig_rule_groups:
       platform: [V-230264, V-230329, V-230233, V-230279, V-279929, V-230530, V-257258, V-230234]
       audit: [V-274877, V-288831, V-230471, V-230479]
@@ -225,11 +226,21 @@
              V-230274, V-230372, V-230271, V-272484]
       system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]
 
+    # Omit skipped IDs from the task tags so they cannot suppress sibling findings in a shared group.
+    _stig_rule_tags: |-
+      {%- set skipped = ansible_skip_tags | default([]) | map('upper') | list -%}
+      {%- set tags = {} -%}
+      {%- for group, ids in _stig_rule_groups.items() -%}
+        {%- set available = ids | reject('in', skipped) | list -%}
+        {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list)}) -%}
+      {%- endfor -%}
+      {{- tags -}}
+
     _stig_staged_dir: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
 
   tasks:
     - name: Validate repositories and configure selected OS controls
-      tags: [platform]
+      tags: "{{ _stig_rule_tags.platform }}"
       block:
         - name: Configure the reviewed repository and platform settings
           action: stig_rhel8_platform
@@ -337,7 +348,7 @@
                 stig_changed_rules: "{{ stig_changed_rules + (['V-257258'] if stig_logind_result.changed else []) }}"
 
     - name: Configure auditing before application allowlisting
-      tags: [audit]
+      tags: "{{ _stig_rule_tags.audit }}"
       block:
         - name: Maintain persistent audit watches and useradd rules
           when: (stig_run_enabled['V-274877'] | bool) or (stig_run_enabled['V-288831'] | bool)
@@ -394,7 +405,7 @@
                 stig_changed_rules: "{{ stig_changed_rules + (['V-230479'] if stig_audit_forwarding.changed else []) }}"
 
     - name: Apply selected storage and file controls
-      tags: [storage]
+      tags: "{{ _stig_rule_tags.storage }}"
       block:
         - name: Report disk encryption evidence required for V-230224
           no_log: true
@@ -480,7 +491,7 @@
                 - not ansible_check_mode
 
     - name: Apply selected SSH, network, crypto, and time controls
-      tags: [network]
+      tags: "{{ _stig_rule_tags.network }}"
       block:
         - name: Assess and remediate selected network findings
           action: stig_rhel8_network
@@ -523,7 +534,7 @@
           tags: [network]
 
     - name: Apply selected application allowlisting controls
-      tags: [fapolicyd]
+      tags: "{{ _stig_rule_tags.fapolicyd }}"
       block:
         - name: Apply reviewed fapolicyd service and enforcement controls
           when: (stig_run_enabled['V-244545'] | bool) or (stig_run_enabled['V-244546'] | bool)
@@ -545,7 +556,7 @@
                 stig_changed_rules: "{{ stig_changed_rules + stig_fapolicyd_result.changed_rules }}"
 
     - name: Apply selected identity controls
-      tags: [auth]
+      tags: "{{ _stig_rule_tags.auth }}"
       block:
         - name: Inspect the SSSD CA directory
           ansible.builtin.stat:
@@ -640,7 +651,7 @@
           when: stig_auth_result.stdout is defined
 
     - name: Apply reviewed desktop, package, and boot-target controls
-      tags: [system]
+      tags: "{{ _stig_rule_tags.system }}"
       block:
         - name: Inspect and remediate selected desktop and package findings
           action: stig_rhel8_desktop_packages
@@ -4814,17 +4825,19 @@
 
             def preview_lines(selection, targets, preview):
                 run_tags = set(preview["run_tags"])
+                run_id_tags = {tag.upper() for tag in run_tags}
                 skip_tags = set(preview["skip_tags"])
                 skip_id_tags = {tag.upper() for tag in skip_tags}
-                skip_group_tags = {tag.lower() for tag in skip_tags}.intersection({"network", "fapolicyd"})
+                skip_group_tags = {tag.lower() for tag in skip_tags}
                 if preview["skip_network"]:
                     skip_group_tags.add("network")
                 allowed = {
                     ident for group, ids in preview["rule_groups"].items()
-                    if (run_tags.intersection({"all", "tagged"}) or group in run_tags)
-                    and group not in skip_tags and group not in skip_group_tags
+                    if group not in skip_group_tags
                     and not skip_tags.intersection({"all", "tagged"})
-                    for ident in ids if ident not in skip_id_tags
+                    for ident in ids
+                    if (run_tags.intersection({"all", "tagged"}) or group in run_tags or ident in run_id_tags)
+                    and ident not in skip_id_tags
                 }
                 by_finding = defaultdict(list)
                 unmatched = []
@@ -5946,13 +5959,22 @@
 
     - name: Identify selected findings excluded by the run options
       ansible.builtin.set_fact:
+        stig_tag_scope: "{{ _stig_tag_scope }}"
         stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
       vars:
+        _stig_run_tags: "{{ ansible_run_tags | default(['all']) }}"
+        _stig_run_ids: "{{ _stig_run_tags | map('upper') | select('match', '^V-[0-9]+$') | list }}"
+        _stig_tag_scope: >-
+          {{ ((_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_run_tags)
+                | map(attribute='value') | flatten) + _stig_run_ids) | unique | list
+             if _stig_run_ids and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
         _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
         _stig_excluded_ids: >-
           {{ (_stig_skip_tags | map('upper') | list) +
-             (_stig_network_ids if (stig_skip_network | bool or 'network' in _stig_skip_tags) else []) +
-             (['V-244545', 'V-244546'] if 'fapolicyd' in _stig_skip_tags else []) }}
+             (_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_skip_tags)
+               | map(attribute='value') | flatten) +
+             (_stig_network_ids if stig_skip_network | bool else []) +
+             (_stig_enabled_ids | difference(_stig_tag_scope) if _stig_tag_scope else []) }}
         _stig_enabled_ids: >-
           {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list }}
       tags: [always]
@@ -6224,11 +6246,18 @@
             {%- else -%}
               {%- set scope = checklist.get('selected', []) + checklist.get('held_for_review', []) +
                     checklist.get('unsupported_open', []) if checklist else target.stig_run_enabled | list -%}
+              {%- set requested = target.stig_tag_scope | default([]) -%}
+              {%- set ids = (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- if requested -%}
+                {%- set scope = scope | intersect(requested) -%}
+                {%- set ids = ids | intersect(requested) -%}
+              {%- endif -%}
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
+                    'requested': requested,
                     'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
-              {%- set report.ids = report.ids + (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
+              {%- set report.ids = report.ids + ids -%}
               {%- if target._stig_reboot_complete | default(false) | bool -%}
                 {%- set _ = report.activated.append(label) -%}
               {%- elif target.stig_reboot_required | bool -%}
@@ -6257,7 +6286,7 @@
           {%- set _ = report.lines.extend(['', 'Findings', '--------']) -%}
           {%- for id in report.ids | unique | sort -%}
             {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[], checklist_categories=[]) -%}
-            {%- for target in report.targets -%}
+            {%- for target in report.targets if not target.requested or id in target.requested -%}
               {%- set bucket = 'skipped' -%}
               {%- if id in target.results -%}
                 {%- set outcome = target.results[id] -%}
@@ -6294,7 +6323,7 @@
                 {%- endif -%}
                 {%- set _ = target.totals.update({bucket: target.totals[bucket] + 1}) -%}
               {%- endif -%}
-              {%- set finding.relevant = finding.relevant or outcome is not none -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none or id in target.requested -%}
               {%- if id in target.switches or outcome is not none -%}
                 {%- set message = outcome if outcome is not none
                       else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
