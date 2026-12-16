@@ -6,6 +6,8 @@ Run **Check and preview** first and repeat it after applying a fix. Checks leave
 
 Replace example paths, accounts, and group names with your reviewed values before running the corresponding commands. The fixes report where they saved backups or recorded the original file metadata.
 
+The [playbook index](#all-playbook-findings) lists every finding and links to the Bash commands where available.
+
 ## V-230327 · Valid group owner for local files and directories
 
 The scan lists exact paths with an unresolved group ID on supported local persistent filesystems. Verify identity service availability and the correct group before changing a path.
@@ -257,3 +259,108 @@ sudo bash -c 'rc=0; result(){ local label=$1 color=$2; shift 2; if [[ -t 1 && ! 
 ```bash
 sudo bash -c 'rc=0; result(){ local label=$1 color=$2; shift 2; if [[ -t 1 && ! -v NO_COLOR ]]; then printf "\033[%sm%s\033[0m %s\n" "$color" "$label" "$*"; else printf "%s %s\n" "$label" "$*"; fi; }; pass(){ result PASS 32 "$@"; }; fail(){ rc=1; result FAILED 31 "$@"; }; stop(){ fail "$@"; exit 1; }; cfg=/etc/usbguard/usbguard-daemon.conf; rules=/etc/usbguard/rules.conf; service=usbguard.service; set -o pipefail; shape(){ awk '"'"'function strip(s){sub(/^[[:blank:]]+/,"",s); sub(/[[:blank:]]+$/,"",s); return s} /^[[:blank:]]*($|#)/ {next} {i=index($0,"="); if(!i) next; key=strip(substr($0,1,i-1)); val=strip(substr($0,i+1)); if(key ~ /^(RuleFile|RuleFolder|ImplicitPolicyTarget|PresentDevicePolicy|InsertedDevicePolicy|AuthorizedDefault)$/) {if(key in v) bad=1; v[key]=val}} END{if(v["RuleFile"]!="/etc/usbguard/rules.conf" || (v["RuleFolder"]!="" && v["RuleFolder"]!="/etc/usbguard/rules.d" && v["RuleFolder"]!="/etc/usbguard/rules.d/")) bad=1; if(("ImplicitPolicyTarget" in v) && v["ImplicitPolicyTarget"]!~/^(block|reject)$/) bad=1; if(("PresentDevicePolicy" in v) && v["PresentDevicePolicy"]!="apply-policy") bad=1; if(("InsertedDevicePolicy" in v) && v["InsertedDevicePolicy"]!~/^(apply-policy|block|reject)$/) bad=1; if(("AuthorizedDefault" in v) && v["AuthorizedDefault"]!="none") bad=1; exit bad}'"'"' "$cfg"; }; stock(){ systemctl show -p ExecStart --value "$service" | grep -E '"'"'argv\[\]=/usr/sbin/usbguard-daemon[[:blank:]]+[^;]*[[:blank:]]-c[[:blank:]]+/etc/usbguard/usbguard-daemon\.conf([[:blank:];]|$)'"'"' >/dev/null; }; fragments(){ folder=$(sed -nE '"'"'s/^[[:blank:]]*RuleFolder[[:blank:]]*=[[:blank:]]*([^[:blank:]#]+).*/\1/p'"'"' "$cfg") || return 1; [[ -z $folder ]] || { [[ ! -L ${folder%/} ]] || return 1; for part in "$folder"/*.conf; do if grep -Eq '"'"'^[[:blank:]]*[^[:blank:]#]'"'"' "$part"; then return 1; fi; done; }; }; shopt -s nullglob; approved(){ awk '"'"'/^[[:blank:]]*($|#)/ {next} $1=="allow" {if($2=="id") id=$3; else id=$2; if(id ~ /^[[:xdigit:]]{4}:[[:xdigit:]]{4}$/ || ($2=="hash" && $3 ~ /^"[A-Za-z0-9+/=_-]+"$/)) found=1; else bad=1; next} $1!~/^(block|reject)$/ {bad=1} END{exit !found || bad}'"'"' "$1"; }; canonical(){ local parsed expected; approved "$1" || return 1; parsed=$(usbguard-rule-parser -f "$1") || return 1; expected=$(sed -n '"'"'s/^OUTPUT: //p'"'"' <<< "$parsed") || return 1; [[ -n $expected ]] || return 1; printf "%s\n" "$expected"; }; live(){ local policy target; policy=$(usbguard list-rules) && target=$(usbguard get-parameter ImplicitPolicyTarget) || return 1; [[ $target == block || $target == reject ]] || return 1; sed -E '"'"'s/^[[:blank:]]*[0-9]+:[[:blank:]]*//; /^[[:blank:]]*$/d'"'"' <<< "$policy"; }; valid_source(){ local p=$1 perms; [[ -f $p && ! -L $p && $(stat -Lc "%u:%h" -- "$p") == 0:1 ]] || return 1; perms=$(stat -Lc %a -- "$p") || return 1; (( (8#$perms & 022)==0 )); }; [[ ${1:-} == --approve && -n ${2:-} ]] || stop "Pass --approve and the reviewed policy path after confirming non-USB recovery access"; rpm -q usbguard >/dev/null 2>&1 || stop "Install USBGuard from an approved repository"; command -v usbguard-rule-parser >/dev/null || stop "Install the USBGuard offline rule parser from an approved repository"; valid_source "$2" || stop "Use a root-owned approved policy file protected from group and public writes"; valid_source "$cfg" && shape && stock && fragments || stop "Reconcile custom source files or blocking policy settings before applying"; enabled=$(systemctl is-enabled "$service" 2>/dev/null); case "$enabled" in enabled|disabled) ;; *) stop "Review USBGuard unit state $enabled";; esac; active=no; if systemctl is-active --quiet "$service"; then active=yes; fi; tmp=$(mktemp /etc/usbguard/.stig-rules.XXXXXXXX) || stop "Cannot stage the USBGuard policy"; trap "rm -f -- \"\$tmp\"" EXIT; cat -- "$2" >"$tmp" || stop "Cannot read the approved policy"; expected=$(canonical "$tmp") || stop "The proposed allowlist failed the offline rule parser or contains broad rules"; changed=no; backup=; installed=no; if ! cmp -s -- "$tmp" "$rules"; then if [[ -e $rules || -L $rules ]]; then valid_source "$rules" || stop "Review the authoritative rules file"; backup=$(mktemp /etc/usbguard/.rules.conf.stig-backup.XXXXXXXX) && cp -a -- "$rules" "$backup" || stop "Cannot back up the rules"; pass "Saved $backup"; fi; changed=yes; fi; previous=$(live); if [[ $changed == yes ]]; then chmod 0600 "$tmp" && mv -fT -- "$tmp" "$rules" || stop "Cannot install the approved rule file"; installed=yes; fi; recover(){ if [[ $installed == yes ]]; then if [[ -n $backup ]]; then cp -a -- "$backup" "$tmp" && mv -fT -- "$tmp" "$rules" || fail "Restore the approved previous rules at $backup"; else rm -f -- "$rules" || fail "Remove the candidate rules file $rules"; fi; fi; if [[ $enabled == disabled ]]; then systemctl disable "$service" >/dev/null || fail "Restore disabled boot state manually"; fi; if [[ $active == yes ]]; then systemctl restart "$service" || fail "Restore the formerly active service manually"; else systemctl stop "$service" || fail "Restore the formerly stopped service manually"; fi; }; if [[ $installed == yes && -r /sys/fs/selinux/enforce ]] && ! restorecon "$rules"; then recover; stop "Could not label the approved policy"; fi; if [[ $active != yes ]]; then systemctl start "$service" || { recover; stop "USBGuard failed to start"; }; elif [[ $previous != "$expected" || $installed == yes ]]; then systemctl restart "$service" || { recover; stop "USBGuard failed to load the reviewed policy"; }; fi; if [[ $(live) != "$expected" ]]; then recover; stop "The live policy did not match the validated candidate"; fi; if [[ $enabled == disabled ]] && ! systemctl enable "$service"; then recover; stop "USBGuard boot enablement failed"; fi; if systemctl is-active --quiet "$service" && systemctl is-enabled --quiet "$service"; then pass "USBGuard is active and enabled with the verified reviewed rules"; else recover; stop "USBGuard activation could not be confirmed"; fi;' _ --approve /root/usbguard-approved.rules
 ```
+
+## V-272484 · Elevate sudo into the approved SELinux context
+
+Checks for `ROLE=sysadm_r` and `TYPE=sysadm_t` in active local sudoers files. The check shows each matching file and lists the other active rules for overlap review. A matching entry is evidence of configuration. Verify the actual transition from a fresh administrator login on the VM. [RHEL 8 STIG finding](https://stigaview.com/products/rhel8/v2r9/RHEL-08-010455/)
+
+**Check and preview**
+
+To list effective sudo privileges for a representative FreeIPA or local account, add the account name after the final `_`. The result includes IPA grants when the VM uses SSSD for sudo policy. Review group membership, aliases and central rules for overlap. [Red Hat IdM sudo rules](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html-single/managing_idm_users_groups_hosts_and_access_control_rules/managing_idm_users_groups_hosts_and_access_control_rules)
+
+```bash
+sudo bash -c 'export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C; say(){ local label=$1 code=32; shift; [[ $label == PASS ]] || code=31; if [[ -t 1 && -z ${NO_COLOR+x} ]]; then printf "\033[%sm%s\033[0m %s\n" "$code" "$label" "$*"; else printf "%s %s\n" "$label" "$*"; fi; }; active=$(visudo -c) || { say FAILED "Active sudoers validation failed"; exit 1; }; mapfile -t files < <(sed -n "s/: parsed OK$//p" <<< "$active"); (( ${#files[@]} )) || { say FAILED "visudo returned no active file paths"; exit 1; }; found=0; bad=0; for f in "${files[@]}"; do lines=$(sed -E "/^[[:blank:]]*(#([^0-9]|$)|$)/d" -- "$f") || exit 1; logical=$(sed -E ":join; /\\\\[[:blank:]]*\$/{N; s/\\\\[[:blank:]]*\n[[:blank:]]*/ /; b join;}; s/[[:blank:]]+#([^0-9].*)?\$//" <<< "$lines"); if grep -Ei "(^|[[:space:],])ROLE[[:blank:]]*=[[:blank:]]*sysadm_r([[:space:],:]|$)" <<< "$logical" | grep -Ei "(^|[[:space:],])TYPE[[:blank:]]*=[[:blank:]]*sysadm_t([[:space:],:]|$)" >/dev/null; then say PASS "Candidate role/type entry in $f. Full file follows."; cat -- "$f" || exit 1; found=1; else printf "\nReview other active rules in %s for overlaps\n" "$f"; printf "%s\n" "$lines"; fi; done; if (( ! found )); then say FAILED "No active local rule showed the required role and type"; bad=1; fi; printf "\nConfigured sudo sources\n"; grep -E "^[[:blank:]]*sudoers:" /etc/nsswitch.conf || :; for u in "$@"; do printf "\nEffective sudo policy for %s\n" "$u"; sudo -ll -U "$u" || bad=1; done; exit "$bad";' _
+```
+
+**Fix**
+
+Run in an interactive terminal for identities already approved to run all commands as root on this VM. Press Enter at the group prompt to use `admins`, enter groups separated by spaces or commas, or enter `-` to skip groups. The user prompt is optional. The fix stops for a directly named existing grant so you can update the rule at its source. If the existing grant is scoped to specific commands, preserve that scope in the source rule. Review aliases and IPA rules before confirming.
+
+The command shows the proposed contents of `/etc/sudoers.d/90-stig-selinux-admins` and creates the file after you type `CREATE`. It preserves any existing destination file and rolls back its new file if validation fails.
+
+```bash
+sudo bash -c 'set -e; export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C; stop(){ printf "FAILED %s\n" "$*" >&2; exit 1; }; f=/etc/sudoers.d/90-stig-selinux-admins; d=${f%/*}; [[ -t 0 && -t 1 ]] || stop "Run in an interactive terminal"; [[ ! -e $f && ! -L $f ]] || stop "$f already exists. Review it with the check command"; [[ -d $d && ! -L $d ]] && [[ $(stat -c %u -- "$d") == 0 ]] && mode=$(stat -c %a -- "$d") && (( (8#$mode & 022) == 0 )) || stop "Expected a root-owned, protected sudoers directory"; active=$(visudo -c) || stop "Existing sudoers policy failed validation"; mapfile -t files < <(sed -n "s/: parsed OK$//p" <<< "$active"); (( ${#files[@]} )) || stop "visudo returned no active file paths"; IFS=" ," read -r -a groups -p "Approved full-root groups [admins] (spaces or commas, - for none): " || exit 1; if (( ! ${#groups[@]} )); then groups=(admins); elif [[ ${#groups[@]} == 1 && ${groups[0]} == - ]]; then groups=(); fi; IFS=" ," read -r -a users -p "Approved full-root users (spaces or commas, Enter for none): " || exit 1; declare -A seen; rules=(); add(){ local db=$1 prefix=$2 n result subject; shift 2; for n in "$@"; do [[ $n =~ ^[[:alnum:]_][[:alnum:]_.@-]*$ ]] || stop "Unsupported account or group name: $n"; result=$(getent "$db" "$n") || stop "Name did not resolve: $n"; [[ ${result%%:*} == "$n" ]] || stop "Enter the exact resolved name: ${result%%:*}"; subject=$prefix$n; [[ ${seen[$subject]+yes} ]] && continue; seen[$subject]=1; rules+=("$subject ALL=(root) TYPE=sysadm_t ROLE=sysadm_r ALL"); done; }; add group % "${groups[@]}"; add passwd "" "${users[@]}"; (( ${#rules[@]} )) || stop "No accounts or groups selected"; spec="^[[:blank:]]*([^[:blank:],=]+([[:blank:]]*,[[:blank:]]*[^[:blank:],=]+)*)[[:blank:]]+[^=]+="; conflict=0; for p in "${files[@]}"; do lines=$(sed -E "/^[[:blank:]]*(#([^0-9]|$)|$)/d" -- "$p") || stop "Cannot read $p"; printf "\nExisting active rules in %s\n%s\n" "$p" "$lines"; while IFS= read -r line; do if [[ $line =~ $spec ]]; then list=${BASH_REMATCH[1]//[[:blank:]]/}; IFS=, read -r -a entries <<< "$list"; for entry in "${entries[@]}"; do entry=${entry#!}; if [[ -n $entry && ${seen[$entry]+yes} ]]; then printf "Review existing grant for %s in %s\n" "$entry" "$p"; conflict=1; fi; done; fi; done <<< "$lines"; done; printf "\nConfigured sudo sources\n"; grep -E "^[[:blank:]]*sudoers:" /etc/nsswitch.conf || :; for u in "${users[@]}"; do printf "\nEffective sudo policy for %s\n" "$u"; sudo -ll -U "$u" || :; done; (( ! conflict )) || stop "A directly named grant exists. Review that rule in its source"; printf "\nProposed contents of %s\n" "$f"; printf "%s\n" "${rules[@]}"; printf "\nEach line grants all commands as root on this VM. Review local and IPA policy.\n"; read -r -p "Type CREATE to install this file: " answer || exit 1; [[ $answer == CREATE ]] || { printf "Cancelled\n"; exit 0; }; t=$(mktemp -- "$d/.stig-v272484.XXXXXXXX") || stop "Cannot stage candidate"; keep=0; cleanup(){ if (( ! keep )) && [[ $f -ef $t ]]; then rm -f -- "$f"; fi; rm -f -- "$t"; }; trap cleanup EXIT; trap "exit 130" INT; trap "exit 143" TERM; trap "exit 129" HUP; printf "%s\n" "${rules[@]}" > "$t"; chown root:root -- "$t"; chmod 0440 -- "$t"; visudo -c -f "$t" >/dev/null || stop "Candidate failed syntax validation"; ln -T -- "$t" "$f" || stop "Destination already exists or could not be installed"; if [[ -e /sys/fs/selinux/enforce ]]; then restorecon -- "$f" || stop "SELinux labeling failed"; fi; post=$(visudo -c) || stop "Full sudoers validation failed"; grep -Fxq -- "$f: parsed OK" <<< "$post" || stop "The new file is outside the active sudoers include chain"; keep=1; printf "PASS Created and validated %s\n" "$f";'
+```
+
+Keep an administrator session available and verify `sudo id -Z` from a fresh login as the designated administrator. The resulting context should include `:sysadm_r:sysadm_t:`. The login mapping must permit the transition. [Red Hat SELinux guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/using_selinux/managing-confined-and-unconfined-users_using-selinux)
+
+## All playbook findings
+
+Use the Bash links for the findings with standalone commands. For playbook behavior and prerequisites, see [FINDINGS.md](FINDINGS.md).
+
+| STIG ID | Description | Standalone Bash |
+| --- | --- | --- |
+| V-230223 | Use the systemwide FIPS cryptographic policy |  |
+| V-230224 | Disk Encryption for Data at Rest |  |
+| V-230226 | Set the approved graphical logon notice text |  |
+| V-230229 | Validate PKI certificate chains |  |
+| V-230233 | Set sufficient shadow password hashing rounds |  |
+| V-230234 | Require UEFI GRUB maintenance authentication |  |
+| V-230243 | Set the sticky bit on public directories | [Check and fix](#v-230243--sticky-bit-on-public-directories) |
+| V-230251 | Restrict SSH server MACs |  |
+| V-230252 | Restrict SSH server ciphers |  |
+| V-230257 | Prevent group or world writes to system commands |  |
+| V-230264 | Verify signatures of packages from repositories |  |
+| V-230271 | Require a password for privilege escalation |  |
+| V-230274 | Check MFA certificate revocation status |  |
+| V-230279 | Clear freed memory | [Check and fix](#v-230279--clear-freed-kernel-memory) |
+| V-230287 | Restrict SSH private host key permissions |  |
+| V-230301 | Apply nodev to non-root local partitions |  |
+| V-230302 | Prevent execution on filesystems containing user homes |  |
+| V-230306 | Prevent execution on imported NFS filesystems |  |
+| V-230307 | Ignore special devices on imported NFS filesystems |  |
+| V-230308 | Ignore setuid and setgid bits on imported NFS filesystems |  |
+| V-230316 | Configure redundant DNS resolvers |  |
+| V-230318 | Use approved owners for world-writable directories |  |
+| V-230319 | Use approved groups for world-writable directories | [Check and fix](#v-230319--approved-group-ownership-for-world-writable-directories) |
+| V-230322 | Group-own each local interactive home by the owner's primary group |  |
+| V-230326 | Ensure local files have valid user owners | [Check and fix](#v-230326--valid-owner-for-local-files-and-directories) |
+| V-230327 | Ensure local files have valid group owners | [Check and fix](#v-230327--valid-group-owner-for-local-files-and-directories) |
+| V-230329 | Disable unattended graphical logon |  |
+| V-230351 | Lock the session when the smart card is removed |  |
+| V-230352 | Lock idle GNOME sessions within 10 minutes |  |
+| V-230372 | Use smart-card MFA for interactive accounts |  |
+| V-230376 | Limit smart-card cached authentication to one day |  |
+| V-230471 | Restrict who can change audit policy |  |
+| V-230479 | Offload audit records |  |
+| V-230484 | Synchronize against approved time sources |  |
+| V-230492 | Prevent packages from being installed from EPEL |  |
+| V-230494 | Disable ATM |  |
+| V-230495 | Disable CAN |  |
+| V-230496 | Disable SCTP |  |
+| V-230497 | Disable TIPC |  |
+| V-230498 | Disable cramfs mounts |  |
+| V-230499 | Disable IEEE 1394 FireWire |  |
+| V-230503 | Disable USB mass storage | [Check and fix](#v-230503--disable-usb-mass-storage) |
+| V-230504 | Use firewall deny-by-default with exceptions |  |
+| V-230524 | Block unauthorized USB peripherals | [Check and fix](#v-230524--block-unauthorized-usb-peripherals-with-usbguard) |
+| V-230530 | Disable the graphical Ctrl-Alt-Delete binding |  |
+| V-230560 | Keep iprutils only where mission essential |  |
+| V-230561 | Keep tuned only where mission essential |  |
+| V-244519 | Show the required graphical login banner |  |
+| V-244525 | Close unresponsive SSH sessions within 10 minutes |  |
+| V-244528 | Disable unapproved SSH GSSAPI authentication | [Check and fix](#v-244528--disable-unapproved-ssh-gssapi-authentication) |
+| V-244531 | Restrict interactive home directory contents to 0750 or less | [Check and fix](#v-244531--restrict-permissions-on-interactive-home-directory-contents) |
+| V-244532 | Group-own local interactive home contents by groups the owner belongs to |  |
+| V-244533 | Enable pam_faillock in system-auth | [Check and fix](#v-244533--pam_faillock-in-system-auth) |
+| V-244534 | Enable pam_faillock in password-auth | [Check and fix](#v-244534--pam_faillock-in-password-auth) |
+| V-244536 | Hide the user list at graphical login |  |
+| V-244541 | Reject null passwords in password-auth |  |
+| V-244544 | Run a host firewall |  |
+| V-244545 | Enable fapolicyd |  |
+| V-244546 | Enforce an application allowlist with final deny-all |  |
+| V-244553 | Ignore IPv4 ICMP redirects |  |
+| V-250317 | Disable IPv4 forwarding unless a router |  |
+| V-251713 | Enable the password complexity module in system-auth |  |
+| V-251718 | Use a text default target unless graphical boot is approved |  |
+| V-257258 | End idle user sessions on RHEL 8.7 or newer |  |
+| V-268322 | Reject null passwords in system-auth |  |
+| V-272482 | Restrict SSH client MACs |  |
+| V-272483 | Restrict SSH client ciphers |  |
+| V-272484 | Elevate sudo into the approved SELinux context | [Check and fix](#v-272484--elevate-sudo-into-the-approved-selinux-context) |
+| V-274877 | Audit privileged cron changes | [Check and fix](#v-274877--audit-privileged-cron-changes) |
+| V-279929 | Exit idle interactive command shells |  |
+| V-284947 | Enable IPv4 reverse-path filtering on new interfaces |  |
+| V-288829 | Use approved OpenSSL cryptography |  |
+| V-288830 | Make sshd inherit the systemwide crypto policy |  |
+| V-288831 | Audit successful and unsuccessful useradd usage | [Check and fix](#v-288831--audit-execution-of-useradd) |
