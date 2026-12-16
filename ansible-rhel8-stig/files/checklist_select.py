@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Select supported RHEL 8 findings from local STIG Viewer checklists."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 import ipaddress
 import json
 import os
@@ -17,6 +17,7 @@ STATUSES = {"open", "notafinding", "notapplicable", "notreviewed"}
 SEVERITY_CATEGORIES = {"high": "CAT I", "medium": "CAT II", "low": "CAT III"}
 FINDING = re.compile(r"V-\d+")
 RHEL8 = re.compile(r"\b(?:red hat enterprise linux|rhel) 8\b")
+ChecklistFileIdentity = namedtuple("ChecklistFileIdentity", "device inode size modified_ns")
 
 
 def string(value):
@@ -248,7 +249,7 @@ def check_asset(asset, label, endpoint, allow_unidentified):
 
 
 def file_identity(metadata):
-    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns
+    return ChecklistFileIdentity(metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
 
 
 def read_folder_document(path):
@@ -409,11 +410,13 @@ def select_folder(folder, targets, configured, auto_enable, approved):
             result[label] = dict(finding_selection({}, configured, auto_enable, approved),
                                  matched=False, checklist_file="", checklist_directory=str(folder), folder_summary=summary)
             continue
-        priority = max(rank for rank, _, _, _ in candidates)
-        best = [(path, identity, problem) for rank, path, identity, problem in candidates if rank == priority]
+        priority = max((rank, identity.modified_ns) for rank, _, identity, _ in candidates)
+        best = [(path, identity, problem) for rank, path, identity, problem in candidates
+                if (rank, identity.modified_ns) == priority]
         if len(best) != 1:
-            raise ValueError("{}: multiple matching RHEL 8 checklists have equal priority: {}.".format(
-                label, ", ".join(path.name for path, _, _ in best)))
+            raise ValueError("Ambiguous checklist selection for {}. Multiple matching RHEL 8 checklists have "
+                             "equal priority and the same newest modification time: {}.".format(
+                                 label, ", ".join(path.name for path, _, _ in best)))
         summary["lower_priority_files"] += len(candidates) - 1
         path, identity, problem = best[0]
         try:
