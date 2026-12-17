@@ -33,6 +33,8 @@ stig_enabled:
   V-230372: false  # Smart card authentication
   V-230471: true   # Audit configuration file modes
   V-230484: false  # Approved time sources
+  V-230485: false  # Disable Chrony NTP serving
+  V-230486: false  # Disable Chrony network management
   V-230504: false  # Firewall deny-by-default review
   V-251713: false  # PAM password complexity
   V-288831: false  # useradd auditing
@@ -128,6 +130,7 @@ stig_home_content_group_repairs: {}
 
 # Network
 stig_ntp_servers: []
+# Set stig_ntp_server_approved: true in inventory for documented, ISSO-approved NTP servers.
 stig_ipv4_router: false
 stig_firewalld_start_reviewed: false
 stig_dns_servers: []
@@ -152,6 +155,8 @@ _stig_network_ids:
   - V-288829
   - V-244528
   - V-230484
+  - V-230485
+  - V-230486
   - V-230504
   - V-244544
   - V-250317

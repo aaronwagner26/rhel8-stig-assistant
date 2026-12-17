@@ -36,6 +36,8 @@ SSH_ALGORITHMS = {
     },
 }
 SYSCTL_KEYS = {"net.ipv4.conf.all.forwarding", "net.ipv4.ip_forward"}
+CHRONY_SOURCES = "V-230484"
+CHRONY_PORTS = {"V-230485": "port", "V-230486": "cmdport"}
 BLOCKED_MODULES = {
     "V-230494": "atm",
     "V-230495": "can",
@@ -82,6 +84,19 @@ def config_text(lines):
 
 def annotated(line):
     return "# STIG previous: " + line.lstrip()
+
+
+def chrony_port_config(lines, directive):
+    assignments = [(index, fields[1:]) for index, fields in enumerate(line.split() for line in lines)
+                   if fields and fields[0].lower() == directive]
+    replacement = list(lines)
+    for index, value in assignments:
+        if value != ["0"]:
+            replacement[index] = annotated(lines[index])
+    if not any(value == ["0"] for _, value in assignments):
+        index = assignments[0][0] + 1 if assignments else len(lines)
+        replacement.insert(index, directive + " 0")
+    return replacement
 
 
 def resolver_addresses(content):
@@ -166,7 +181,7 @@ class Network:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
 
-    def deploy(self, edits, validate=None, activate=None, recover=None):
+    def deploy(self, edits, validate=None, activate=None, recover=None, rules=None):
         originals = {}
         written = []
         activated = False
@@ -202,7 +217,7 @@ class Network:
                     self.rollback_failure("Network configuration was restored but runtime recovery failed", initial, recovery)
             raise
         if written:
-            self.note_change()
+            self.note_change(rules)
         return bool(written)
 
     def rollback_failure(self, explanation, initial, recovery):
@@ -223,10 +238,16 @@ class Network:
         system_fips = boolean(enabled.get(SYSTEM_FIPS, False), strict=False)
         if ssh or system_fips:
             self.record(ssh + ([SYSTEM_FIPS] if system_fips else []), lambda: self.crypto_policy(ssh, system_fips))
+        chrony_ports = [rule for rule in CHRONY_PORTS if boolean(enabled.get(rule, False), strict=False)]
+        if chrony_ports and self.module.params.get("ntp_server_approved", False):
+            self.record(chrony_ports, lambda: "Not applicable. Approved and documented NTP time server.")
+            chrony_ports = []
+        chrony = ([CHRONY_SOURCES] if boolean(enabled.get(CHRONY_SOURCES, False), strict=False) else []) + chrony_ports
+        if chrony:
+            self.record(chrony, lambda: self.chrony(chrony))
         for rule, operation in (
             ("V-288829", self.openssl),
             ("V-244528", self.gssapi),
-            ("V-230484", self.chrony),
             ("V-230316", self.dns),
             ("V-244544", self.firewall_active),
             ("V-230504", self.firewall_zones),
@@ -716,7 +737,7 @@ class Network:
         self.deploy(edits, validate=verify, activate=activate if running else None)
         return "Configured and validated GSSAPIAuthentication no." + (" Reloaded sshd." if running else "")
 
-    def chrony(self):
+    def chrony_source_config(self, lines, path):
         approved = {}
         for source in self.module.params["ntp_servers"]:
             if not re.fullmatch(r"[A-Za-z0-9_.:-]+(?: +[A-Za-z0-9_.:-]+)*", source.strip()):
@@ -729,12 +750,6 @@ class Network:
             approved[host.lower()] = (host, options)
         if not approved:
             raise ReviewRequired("Supply site-approved NTP sources in stig_ntp_servers.")
-        path = "/etc/chrony.conf"
-        chronyd = "/usr/sbin/chronyd"
-        for line in (read("/etc/sysconfig/chronyd").splitlines() if os.path.isfile("/etc/sysconfig/chronyd") else []):
-            if active(line) and re.search(r"(?:^|\s|['\"])-f(?:\s|/)", line):
-                raise ReviewRequired("Review chronyd command-line configuration file overrides.")
-        lines = read(path).splitlines()
         source_type = re.compile(r"^\s*(server|pool|peer)\s+(\S+)", re.I)
         candidates = {}
         for line in lines:
@@ -776,37 +791,120 @@ class Network:
                 if replacement:
                     new.append(replacement)
         new.extend(remaining.values())
+        return new
+
+    def chrony(self, rules=(CHRONY_SOURCES,)):
+        path = "/etc/chrony.conf"
+        chronyd = "/usr/sbin/chronyd"
         unit = "chronyd.service"
+        ports = {rule: CHRONY_PORTS[rule] for rule in rules if rule in CHRONY_PORTS}
+        sysconfig = "/etc/sysconfig/chronyd"
+        if os.path.isfile(sysconfig):
+            for line in read(sysconfig).splitlines():
+                if active(line) and re.search(r"(?:^|[=\s'\"])-f", line):
+                    raise ReviewRequired("Review chronyd command-line configuration file overrides.")
+
+        original = read(path)
+        lines = original.splitlines()
+        results = {}
+        if ports:
+            unit_settings = self.command([
+                "/usr/bin/systemctl", "show", "--property=ExecStart,EnvironmentFiles,Environment", unit,
+            ]).stdout
+            settings = dict(line.split("=", 1) for line in unit_settings.splitlines() if "=" in line)
+            stock_command = re.search(r"argv\[\]=/usr/sbin/chronyd(?: \$OPTIONS)?\s*;", settings.get("ExecStart", ""))
+            environment_files = settings.get("EnvironmentFiles") or settings.get("EnvironmentFile", "")
+            stock_environment = not environment_files or re.fullmatch(
+                r"-?" + re.escape(sysconfig) + r"(?:\s+\(ignore_errors=(?:yes|no)\))?", environment_files.strip())
+            if not stock_command or not stock_environment or re.search(r'(?:^|\s|")OPTIONS=', settings.get("Environment", "")):
+                results.update({rule: "Review required. The chronyd service uses nonstandard launch arguments."
+                                for rule in ports})
+                ports.clear()
+            elif any(re.match(r"^\s*(include|confdir)\b", line, re.I) for line in lines):
+                results.update({rule: "Review required. Inspect included Chrony configuration before changing ports."
+                                for rule in ports})
+                ports.clear()
+
+        new = lines
+        changed = set()
+        manage_sources = CHRONY_SOURCES in rules
+        if manage_sources:
+            try:
+                new = self.chrony_source_config(lines, path)
+            except (ReviewRequired, ValueError) as error:
+                results[CHRONY_SOURCES] = "Review required. {}".format(error)
+                manage_sources = False
+            if new != lines:
+                changed.add(CHRONY_SOURCES)
+
+        for rule, directive in ports.items():
+            replacement = chrony_port_config(new, directive)
+            if replacement != new:
+                changed.add(rule)
+            new = replacement
+
+        if not ports and not manage_sources:
+            return results
+
         running = self.unit_state(unit) == "active"
-        enabled = self.command(["/usr/bin/systemctl", "is-enabled", unit], check=False).stdout.strip()
-        if not os.path.isfile(chronyd) or enabled not in ("enabled", "disabled", "enabled-runtime"):
+        enabled = (self.command(["/usr/bin/systemctl", "is-enabled", unit], check=False).stdout.strip()
+                   if manage_sources else "")
+        if not os.path.isfile(chronyd) or (manage_sources and enabled not in ("enabled", "disabled", "enabled-runtime")):
             raise ReviewRequired("Install Chrony and review its systemd unit state before remediation.")
-        if new == lines and running and enabled == "enabled":
-            return self.chrony_status()
+        config_changed = new != lines
+        service_changed = manage_sources and (not running or enabled != "enabled")
+        if service_changed:
+            changed.add(CHRONY_SOURCES)
+        for rule, directive in ports.items():
+            results[rule] = ("Would set {} 0 in {}." if self.module.check_mode and rule in changed else
+                             "Checked. {} 0 is configured in {}.").format(directive, path)
         if self.module.check_mode:
-            self.note_change()
-            return "Would set approved Chrony sources with maxpoll 16 and ensure the service is running persistently."
+            if changed:
+                self.note_change(changed)
+            if manage_sources:
+                results[CHRONY_SOURCES] = (
+                    "Would set approved Chrony sources with maxpoll 16 and ensure the service is running persistently."
+                    if CHRONY_SOURCES in changed else self.chrony_status())
+            return results
+
+        activation_attempted = False
 
         def validate():
-            self.command([chronyd, "-p", "-f", path])
+            effective = self.command([chronyd, "-p", "-f", path]).stdout
+            for directive in ports.values():
+                settings = [fields[1:] for fields in (line.split() for line in effective.splitlines())
+                            if fields and fields[0].lower() == directive]
+                if not settings or any(value != ["0"] for value in settings):
+                    raise ReviewRequired("The effective Chrony configuration did not confirm {} 0.".format(directive))
 
         def activate():
-            if enabled != "enabled":
+            nonlocal activation_attempted
+            if manage_sources and enabled != "enabled":
                 self.command(["/usr/bin/systemctl", "enable", unit])
-            self.command(["/usr/bin/systemctl", "restart" if running else "start", unit])
-            if self.unit_state(unit) != "active":
-                raise ReviewRequired("Chrony did not start successfully.")
+            if running and config_changed or manage_sources and not running:
+                activation_attempted = True
+                self.command(["/usr/bin/systemctl", "restart" if running else "start", unit])
+                if self.unit_state(unit) != "active":
+                    raise ReviewRequired("Chrony did not start successfully.")
 
         def recover():
-            self.command(["/usr/bin/systemctl", "restart" if running else "stop", unit])
-            if enabled != "enabled":
+            if activation_attempted:
+                self.command(["/usr/bin/systemctl", "restart" if running else "stop", unit])
+            if manage_sources and enabled != "enabled":
                 self.command(["/usr/bin/systemctl", "disable", unit])
                 if enabled == "enabled-runtime":
                     self.command(["/usr/bin/systemctl", "--runtime", "enable", unit])
 
-        self.deploy({path: config_text(new)} if new != lines else {}, validate=validate, activate=activate, recover=recover)
-        self.note_change()
-        return self.chrony_status()
+        if changed:
+            newline = "\r\n" if "\r\n" in original and original.count("\r\n") == original.count("\n") else "\n"
+            edits = {path: newline.join(new) + newline} if config_changed else {}
+            activate_service = activate if running or service_changed else None
+            self.deploy(edits, validate=validate, activate=activate_service, recover=recover, rules=changed)
+            if service_changed:
+                self.note_change([CHRONY_SOURCES])
+        if manage_sources:
+            results[CHRONY_SOURCES] = self.chrony_status()
+        return results
 
     def chrony_status(self):
         sources = self.command(["/usr/bin/chronyc", "-n", "sources"], check=False)
@@ -1353,6 +1451,7 @@ def main():
             "backup": {"type": "bool", "default": True},
             "ssh_probe_target": {"type": "str", "required": True},
             "ntp_servers": {"type": "list", "elements": "str", "default": []},
+            "ntp_server_approved": {"type": "bool", "default": False},
             "ipv4_router": {"type": "bool", "default": False},
             "firewalld_start_reviewed": {"type": "bool", "default": False},
             "sshd_restart_reviewed": {"type": "bool", "default": False},

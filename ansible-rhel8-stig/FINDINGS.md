@@ -1,6 +1,6 @@
 # Selected RHEL 8 STIG findings
 
-74 selected findings, with 14 CAT I, 54 CAT II, and six CAT III. The tables use short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
+76 selected findings, with 14 CAT I, 54 CAT II, and eight CAT III. The tables use short descriptions verified against RHEL 8 STIG V2R9. Defaults are the values in [switches.yml](switches.yml). A configured or staged result still needs the applicable check and scanner evidence. [DISA benchmark catalog entry](https://ncp.nist.gov/checklist/revision/4942) · [RHEL 8 STIG V2R9 controls](https://cyber.trackr.live/stig/Red_Hat_Enterprise_Linux_8/2/9)
 
 ## CAT I
 
@@ -84,10 +84,12 @@ Selecting any of the four SSH algorithm switches can change the host's **system-
 
 ## CAT III
 
-These controls stage persistent module-load restrictions. Check loaded modules and application dependencies before staging. Verify the default boot and any custom or rescue initramfs. A loaded module may require an approved reboot.
+For the module-load restrictions below, review loaded modules and application dependencies before staging. Verify the default boot and any custom or rescue initramfs. A loaded module may require an approved reboot.
 
 | STIG ID | Finding | Default | What the playbook does or what you need |
 | --- | --- | --- | --- |
+| V-230485 | Disable Chrony NTP serving | Off | Sets `port 0`. An ISSO-approved and documented NTP server is exempt when `stig_ntp_server_approved` is true for that host. |
+| V-230486 | Disable Chrony network management | Off | Sets `cmdport 0`. The same approved NTP server exception applies. |
 | V-230494 | Disable ATM | Off | Blocks the `atm` module. Review ATM dependencies if detected. |
 | V-230495 | Disable CAN | Off | Blocks the `can` module. Review controller-area-network device dependencies if detected. |
 | V-230496 | Disable SCTP | Off | Blocks the `sctp` module. Review SCTP services and sockets before applying. |

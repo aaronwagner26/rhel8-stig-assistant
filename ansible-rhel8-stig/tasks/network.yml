@@ -5,6 +5,7 @@
     backup: "{{ stig_backup | default(true) | bool }}"
     ssh_probe_target: "{{ ansible_host | default(inventory_hostname) }}"
     ntp_servers: "{{ stig_ntp_servers | default([]) }}"
+    ntp_server_approved: "{{ stig_ntp_server_approved | default(false) | bool }}"
     ipv4_router: "{{ stig_ipv4_router | default(false) | bool }}"
     firewalld_start_reviewed: "{{ stig_firewalld_start_reviewed | default(false) | bool }}"
     dns_servers: "{{ stig_dns_servers | default([]) }}"

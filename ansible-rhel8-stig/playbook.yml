@@ -43,6 +43,8 @@
       V-230372: {title: "Use smart-card MFA for interactive accounts", category: "CAT II"}
       V-230471: {title: "Restrict who can change audit policy", category: "CAT II"}
       V-230484: {title: "Synchronize against approved time sources", category: "CAT II"}
+      V-230485: {title: "Disable Chrony NTP serving", category: "CAT III"}
+      V-230486: {title: "Disable Chrony network management", category: "CAT III"}
       V-230504: {title: "Use firewall deny-by-default with exceptions", category: "CAT II"}
       V-251713: {title: "Enable the password complexity module in system-auth", category: "CAT II"}
       V-288831: {title: "Audit successful and unsuccessful useradd usage", category: "CAT II"}
