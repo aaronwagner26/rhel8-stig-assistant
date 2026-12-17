@@ -89,7 +89,7 @@ To exclude individual findings, pass a comma-separated list such as `--skip-tags
 
 Set `stig_cat2_mode=safe` to run the automatic CAT II set against matching Open checklist findings. This set covers V-230233, V-230471, V-274877, V-288831, and V-244536 where applicable. An immutable audit configuration may require a separate approved reboot to load staged rules. The existing task checks still apply.
 
-Set `stig_cat2_mode=guided` to include the automatic set and offer a controller prompt for shared inputs and approvals before any target changes. The prompt lists the eligible hosts for each setting. Choose `keep` to retain usable configured values and only answer missing inputs, `review` to review every input, or `safe` to run automatic fixes only. At an individual prompt, you can keep a usable value, enter a replacement, or skip the finding. Answers apply only to the listed eligible hosts and the current run. The playbook shows the proposed assignments and asks for confirmation before applying the guided decisions.
+Set `stig_cat2_mode=guided` to include the automatic set and answer questions on the controller before any target changes. The first menu lets you retain usable configured values and answer what's missing, review settings, run automatic fixes only, or cancel. Each question describes the proposed change, what to verify before approving it, and the eligible IPs. Press Enter at the decision prompt to skip that item. Choose **Keep** to use a configured value and **Prepare** to enter values or request the displayed change for review.
 
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
@@ -98,13 +98,11 @@ ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
 
 The other category switches are `stig_cat1_mode` and `stig_cat3_mode`. Set any combination of the three switches to `off`, `safe`, or `guided`. When you select a mode, the run is limited to the categories with active modes and still honors `--limit`, run tags, skip tags, and the checklist selection policy. The CAT I automatic set is V-230530. CAT III remediation uses guided approvals for the Chrony settings and protocol or module restrictions because those controls can affect host workloads. Keep all three modes `off` to use the existing workflow.
 
-When a prompt allows different values by scope, supply a JSON object with `default`, `groups`, or `hosts` entries. Group names come from the inventory. Host keys can be inventory names or their target IPs. For example, a shared NTP answer for two groups looks like this. Substitute the servers approved for those groups.
+After choosing to keep or prepare a setting, enter `all` for the IPs shown, `group web` for an inventory group, or `ips 192.0.2.10,192.0.2.11` for specific hosts. Only eligible hosts in the run can receive the answer. Each question accepts one shared set of answers. To enter a different set for another group, use a separate run limited to that group.
 
-```json
-{"groups":{"web":{"stig_ntp_servers":["time-a.example.org"]},"lab":{"stig_ntp_servers":["time-b.example.org"]}}}
-```
+The prompts show an example of the value to type. For NTP sources, enter a comma-separated list such as `time-a.example.org, time-b.example.org`, using your approved servers. For a group ownership mapping, enter a path and group such as `/srv/app/cache=appgroup`. For a multiline banner, type `file /path/to/approved-banner.txt` using a file on the Ansible controller. For a yes-or-no question, read what **yes** would allow before answering. In a value prompt, Enter keeps the configured value if available. The examples are for format only.
 
-For a change that requires approval, `approve` applies to the listed eligible hosts. In JSON, put `"approve":true` inside just the approved group or host's settings. Press Enter at an approval prompt to defer it. Review-only findings still use their existing checks or evidence messages.
+At the end, the playbook shows the guided changes and their target hosts. Type `yes` to confirm the displayed plan or press Enter to use automatic fixes only. In `--check` mode, confirmation runs the guided checks and reports the proposed changes. Review-only findings still use their existing checks or evidence messages.
 
 The guided workflow works with `--check`, which still connects to the managed hosts for checks. The controller-only checklist preview stays prompt-free. For unattended runs use `safe`. If guided input is unavailable, eligible automatic work can continue and the report explains what needs review. The existing reboot decision is separate.
 

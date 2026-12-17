@@ -173,22 +173,33 @@
         - name: Choose CAT remediation mode
           ansible.builtin.pause:
             prompt: |-
+              Choose how to start
+
               {{ _stig_guided_plan.lines | join('\n') }}
-              Type keep to retain configured values and ask only for what is missing,
-              review to edit grouped inputs,
-              safe or Enter to use automatic fixes only, or cancel to stop before any changes.
+              {{ 'This run is in check mode. Answers are used to preview changes.' if ansible_check_mode else 'The playbook will show the plan before applying any guided changes.' }}
+
+                1. Keep configured values and ask only for what is missing.
+                2. Review each item and choose which values to use.
+                3. Continue with automatic fixes only (Enter).
+                4. Cancel this run.
+
+              Your choice:
           register: _stig_guided_menu
           when: _stig_guided_plan.prompts | length > 0
 
         - name: Read the CAT remediation choice
+          vars:
+            _stig_menu_answer: "{{ _stig_guided_menu.user_input | default('') | trim | lower }}"
           ansible.builtin.set_fact:
-            _stig_guided_choice: "{{ (_stig_guided_menu.user_input | default('') | trim | lower) or 'safe' }}"
+            _stig_guided_choice: >-
+              {{ {'1': 'keep', '2': 'review', '3': 'safe', '4': 'cancel', '': 'safe'}
+                  .get(_stig_menu_answer, _stig_menu_answer) }}
 
         - name: Validate the CAT remediation choice
           ansible.builtin.assert:
             that:
               - _stig_guided_choice in ['safe', 'keep', 'review']
-            fail_msg: The CAT run stopped before making target changes. Use safe, keep, or review to proceed on a new run.
+            fail_msg: The CAT run stopped before making target changes. Start a new run and choose 1, 2, or 3 to proceed.
             quiet: true
 
         - name: Review each shared input once across its eligible hosts
@@ -196,12 +207,14 @@
             file: "{{ playbook_dir ~ '/tasks/guided_prompt.yml' }}"
             apply:
               tags: [always]
+          vars:
+            _stig_guided_field_file: "{{ playbook_dir ~ '/tasks/guided_field.yml' }}"
           loop: >-
             {{ _stig_guided_plan.prompts if _stig_guided_choice == 'review' else
                (_stig_guided_plan.missing_prompts | default([]) if _stig_guided_choice == 'keep' else []) }}
           loop_control:
             loop_var: _stig_prompt_family
-            label: "{{ _stig_prompt_family.key }}"
+            label: "{{ _stig_prompt_family.title | default('Shared setting') }}"
 
         - name: Apply input precedence and validate the grouped plan
           ansible.builtin.command:
@@ -219,11 +232,20 @@
             _stig_guided_result: "{{ _stig_guided_candidate.stdout | from_json }}"
           no_log: true
 
+        - name: Explain any guided answers that could not be used
+          ansible.builtin.debug:
+            msg: "{{ _stig_guided_result.input_issues }}"
+          when: _stig_guided_result.input_issues | default([]) | length > 0
+
         - name: Confirm the grouped CAT plan
           ansible.builtin.pause:
             prompt: |-
-              {{ _stig_guided_result.lines | join('\n') }}
-              Type yes to confirm these guided changes, or press Enter to use automatic fixes only.
+              Guided plan for this run
+
+              {{ _stig_guided_result.lines | join('\n') | indent(2, true) }}
+
+              {{ 'Type yes to confirm this plan for a dry run. No changes will be made.' if ansible_check_mode else 'Type yes to apply this plan to the listed hosts.' }}
+              Press Enter to keep only the automatic fixes in this run.
           register: _stig_guided_confirmation
           when: _stig_guided_result.requires_confirmation | bool
 

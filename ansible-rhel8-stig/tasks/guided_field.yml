@@ -1,0 +1,17 @@
+---
+- name: Ask for the setting in plain language
+  ansible.builtin.pause:
+    prompt: |-
+      {{ _stig_prompt_field.text }}
+
+      Your value (Enter keeps the current setting):
+  register: _stig_prompt_field_response
+  no_log: true
+  tags: [always]
+
+- name: Record the setting for the selected hosts
+  ansible.builtin.set_fact:
+    _stig_prompt_values: >-
+      {{ _stig_prompt_values | combine({_stig_prompt_field.key: _stig_prompt_field_response.user_input | default('')}) }}
+  no_log: true
+  tags: [always]

@@ -1,16 +1,77 @@
 ---
-- name: Ask for the shared input for this finding group
+- name: Ask how to handle this item on the eligible hosts
   ansible.builtin.pause:
     prompt: |-
-      Guided CAT input — {{ _stig_prompt_family.key }}
+      Guided CAT input
+
       {{ _stig_prompt_family.text }}
+
+        1. Skip this item.
+        2. Keep the values already configured.
+        3. {{ 'Enter or change values for this item.' if _stig_prompt_family.fields | default([]) | length else 'Include this item in the plan.' }}
+
+      The playbook will show your plan for confirmation before applying guided changes.
+
+      Your choice (Enter skips this item):
   register: _stig_prompt_response
   no_log: true
   tags: [always]
 
+- name: Record the selected action and start a fresh answer
+  vars:
+    _stig_prompt_raw: "{{ _stig_prompt_response.user_input | default('') | trim }}"
+  ansible.builtin.set_fact:
+    _stig_prompt_choice: >-
+      {{ {'': 'skip', '1': 'skip', 'skip': 'skip', '2': 'keep', 'keep': 'keep',
+          '3': 'prepare', 'prepare': 'prepare', 'approve': 'prepare'}.get(_stig_prompt_raw | lower, 'invalid') }}
+    _stig_prompt_values: {}
+  no_log: true
+  tags: [always]
+
+- name: Ask which eligible hosts should receive this choice
+  ansible.builtin.pause:
+    prompt: |-
+      Which eligible hosts should use this choice?
+      {{ _stig_prompt_family.title | default('') }}
+      {{ ('Eligible hosts: ' ~ (_stig_prompt_family.hosts | join(', '))) | wordwrap(76) if _stig_prompt_family.hosts | default([]) else '' }}
+
+        all                         Every eligible host listed for this item.
+        group NAME                  An inventory group, for example group web.
+        ips 192.0.2.10,192.0.2.11   Specific IPs or inventory names.
+      {% if _stig_prompt_family.groups | default([]) %}
+      {{ ('Eligible inventory groups: ' ~ (_stig_prompt_family.groups | join(', '))) | wordwrap(76) }}
+      {% endif %}
+
+      Your choice (Enter skips this item):
+  register: _stig_prompt_scope
+  when: _stig_prompt_choice in ['keep', 'prepare']
+  no_log: true
+  tags: [always]
+
+- name: Ask for each setting once for the chosen hosts
+  ansible.builtin.include_tasks:
+    file: "{{ _stig_guided_field_file }}"
+    apply:
+      tags: [always]
+  loop: "{{ _stig_prompt_family.fields | default([]) }}"
+  loop_control:
+    loop_var: _stig_prompt_field
+    label: "{{ _stig_prompt_field.text.split('\n')[0] }}"
+  when:
+    - _stig_prompt_choice == 'prepare'
+    - _stig_prompt_scope.user_input | default('') | trim | length > 0
+  tags: [always]
+
 - name: Record the run-scoped answer for this group
+  vars:
+    _stig_prompt_raw: "{{ _stig_prompt_response.user_input | default('') | trim }}"
+    _stig_answer_scope: "{{ _stig_prompt_scope.user_input | default('') | trim }}"
+    _stig_answer_action: >-
+      {{ 'skip' if _stig_prompt_choice in ['keep', 'prepare'] and not _stig_answer_scope else _stig_prompt_choice }}
   ansible.builtin.set_fact:
     _stig_guided_answers: >-
-      {{ _stig_guided_answers | combine({_stig_prompt_family.key: _stig_prompt_response.user_input | default('')}) }}
+      {{ _stig_guided_answers | combine({_stig_prompt_family.key:
+           (_stig_prompt_raw if _stig_prompt_raw.startswith('{') else
+           {'action': _stig_answer_action, 'scope': _stig_answer_scope, 'values': _stig_prompt_values})}) }}
   no_log: true
   tags: [always]
