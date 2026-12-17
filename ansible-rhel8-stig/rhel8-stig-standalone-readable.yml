@@ -975,9 +975,9 @@
                 dest: "{{ [(stig_report_dir | default('/opt/ansible')), 'stig-report.nanorc'] | path_join }}"
                 mode: '0644'
                 content: |
-                  syntax "stig-report" "(^|/)([A-Za-z0-9_-]+-)?stig-(report|check|preview)(-[a-z0-9_]+-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}Z)?\.txt$"
-                  header "^(STIG summary|Checklist preview)([[:space:]]|$)"
-                  color brightwhite "^(STIG summary.*|Checklist preview.*|Targets|Findings|Host-specific details|Reboot status|Per-IP totals|-+)$"
+                  syntax "stig-report" "(^|/)([A-Za-z0-9_-]+-)?stig-(report|check|preview)(-[a-z0-9_]+-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}Z)?(-details)?\.txt$"
+                  header "^(STIG summary|STIG details|Checklist preview)([[:space:]]|$)"
+                  color brightwhite "^(STIG summary.*|STIG details|Checklist preview.*|Details file:.*|Targets|Findings|Host-specific details|Reboot status|Per-IP totals|-+)$"
                   color brightcyan "(^|[^[:alnum:].])([0-9]{1,3}\.){3}[0-9]{1,3}([^[:alnum:].]|$)"
                   color brightcyan "([[:xdigit:]]{1,4}:){7}[[:xdigit:]]{1,4}|(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})::(([[:xdigit:]]{1,4}:){0,6}[[:xdigit:]]{0,4})(%[[:alnum:]_.-]+)?"
                   color brightwhite "V-[0-9]{6}"
@@ -7062,6 +7062,7 @@
               {%- endif -%}
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
+                    'storage': (target.stig_storage_result | default({})).get('controls', {}),
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
                     'requested': requested, 'scoped': scoped,
                     'explicit_ids': target.stig_tag_explicit_ids | default(requested),
@@ -7136,9 +7137,13 @@
               {%- if id in target.switches or outcome is not none -%}
                 {%- set message = outcome if outcome is not none
                       else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
-                {%- set group = finding.groups.get(bucket, {'labels': [], 'messages': {}}) -%}
+                {%- set group = finding.groups.get(bucket, {'labels': [], 'messages': {}, 'storage': {}}) -%}
                 {%- set _ = group.labels.append(target.label) -%}
                 {%- set _ = group.messages.update({message: group.messages.get(message, []) + [target.label]}) -%}
+                {%- set storage = target.storage.get(id, {}) -%}
+                {%- if storage.get('detail') is mapping -%}
+                  {%- set _ = group.storage.update({message: storage}) -%}
+                {%- endif -%}
                 {%- set _ = finding.groups.update({bucket: group}) -%}
               {%- endif -%}
             {%- endfor -%}
@@ -7153,18 +7158,48 @@
               {%- set finding_label = id ~ ' [' ~ severity ~ ']' -%}
               {%- for bucket, group in finding.groups.items() -%}
                 {%- set status_label = '[' ~ status_labels[bucket] ~ ']' -%}
-                {%- if group.messages | length == 1 -%}
-                  {%- set message = group.messages | first -%}
+                {%- set message = group.messages | first -%}
+                {%- if group.messages | length == 1 and not group.storage and message | length <= 160 -%}
                   {%- if title -%}
                     {%- set status, separator, details = message.partition('. ') -%}
                     {%- set message = status.rstrip('.') ~ ' - ' ~ title ~ (' — ' ~ details if separator else '') -%}
                   {%- endif -%}
                 {%- else -%}
-                  {%- set message = (title ~ ' — ' if title else '') ~ 'See host-specific details' -%}
+                  {%- set counts = namespace(adjusted=0, review=0) -%}
                   {%- for details, labels in group.messages.items() -%}
-                    {%- set _ = report.details.append('  ' ~ finding_label ~ ' ' ~ status_label ~ ' — ' ~
-                          details ~ ' — [' ~ (labels | join(', ')) ~ ']') -%}
+                    {%- set storage = group.storage.get(details) -%}
+                    {%- set evidence = storage.status if storage else details -%}
+                    {%- set _ = report.details.append(finding_label ~ ' ' ~ status_label ~ ' — ' ~
+                          evidence ~ ' — [' ~ (labels | join(', ')) ~ ']') -%}
+                    {%- if storage -%}
+                      {%- set counts.adjusted = counts.adjusted + (storage.detail.get('adjusted', 0) | int) * (labels | length) -%}
+                      {%- set counts.review = counts.review + (storage.detail.get('remaining_or_review', 0) | int) * (labels | length) -%}
+                      {%- for key, value in storage.detail.items() -%}
+                        {%- set label = key | replace('_', ' ') -%}
+                        {%- if value is sequence and value is not string and value is not mapping and value -%}
+                          {%- set _ = report.details.append('  ' ~ label ~ ':') -%}
+                          {%- for item in value -%}
+                            {%- set _ = report.details.append('    ' ~ (item | to_json)) -%}
+                          {%- endfor -%}
+                        {%- else -%}
+                          {%- set _ = report.details.append('  ' ~ label ~ ': ' ~ (value | to_json)) -%}
+                        {%- endif -%}
+                      {%- endfor -%}
+                      {%- if storage.get('backup') -%}
+                        {%- set _ = report.details.append('  Backup: ' ~ storage.backup) -%}
+                      {%- endif -%}
+                    {%- endif -%}
+                    {%- set _ = report.details.append('') -%}
                   {%- endfor -%}
+                  {%- set summary = [title] if title else [] -%}
+                  {%- if counts.adjusted -%}
+                    {%- set adjustment = 'planned adjustment' if ansible_check_mode else 'adjustment' -%}
+                    {%- set _ = summary.append(counts.adjusted ~ ' ' ~ adjustment ~ ('s' if counts.adjusted != 1 else '')) -%}
+                  {%- endif -%}
+                  {%- if counts.review -%}
+                    {%- set _ = summary.append(counts.review ~ (' review item' if counts.review == 1 else ' review items')) -%}
+                  {%- endif -%}
+                  {%- set message = (summary + ['See details file']) | join(' — ') -%}
                 {%- endif -%}
                 {%- set status_prefix = '%-19s' | format(status_label) -%}
                 {%- set _ = report.lines.append(status_prefix ~ ' ' ~ finding_label ~ ' — ' ~
@@ -7176,9 +7211,6 @@
             {%- set message = 'No findings selected, held for review, or explicitly skipped.' if report.targets
                   else 'No findings available for the targeted hosts.' -%}
             {%- set _ = report.lines.append(message) -%}
-          {%- endif -%}
-          {%- if report.details -%}
-            {%- set _ = report.lines.extend(['', 'Host-specific details', '---------------------'] + report.details) -%}
           {%- endif -%}
           {%- if report.activated or report.pending -%}
             {%- set _ = report.lines.extend(['', 'Reboot status', '-------------']) -%}
@@ -7206,13 +7238,14 @@
           {%- for label in report.incomplete -%}
             {%- set _ = report.lines.append(label ~ ' — No totals (remediation did not complete)') -%}
           {%- endfor -%}
-          {{- report.lines -}}
+          {{- {'lines': report.lines, 'details': report.details} -}}
       run_once: true
       tags: [always]
 
     - name: Save the final STIG report on the Ansible controller
       vars:
-        _stig_report_lines: "{{ _stig_summary }}"
+        _stig_report_lines: "{{ _stig_summary.lines }}"
+        _stig_report_details: "{{ _stig_summary.details }}"
         _stig_report_kind: "{{ 'stig-check' if ansible_check_mode else 'stig-report' }}"
       block: &stig_write_report
         - name: Write a separate STIG report for this controller run
@@ -7230,6 +7263,8 @@
                   | regex_replace('[^A-Za-z0-9_-]+', '-'))[:64] | regex_replace('^[-_]+|[-_]+$', '') }}
             _stig_report_newline: "\n"
             _stig_report_controls: '[\x00-\x1f\x7f-\x9f]'
+            _stig_detail_lines: "{{ _stig_report_details | default([]) }}"
+            _stig_detail_path: "{{ _stig_report_file.path | regex_replace('[.]txt$', '-details.txt') }}"
           delegate_to: localhost
           become: "{{ stig_report_become | default(false) | bool }}"
           check_mode: false
@@ -7246,20 +7281,37 @@
 
             - name: Save and verify the controller report write
               block:
+                - name: Write the host-specific STIG evidence
+                  no_log: true
+                  diff: false
+                  ansible.builtin.copy:
+                    dest: "{{ _stig_detail_path }}"
+                    mode: "{{ stig_report_mode | default('0644') }}"
+                    content: >-
+                      {{ ((['STIG details', '', 'Host-specific details', '---------------------'] + _stig_detail_lines)
+                          | map('regex_replace', _stig_report_controls, ' ') | join(_stig_report_newline))
+                          ~ _stig_report_newline }}
+                  when: _stig_detail_lines | length > 0
+
                 - name: Write the plain-text STIG results
+                  vars:
+                    _stig_main_lines: >-
+                      {{ (_stig_report_lines[:1] + ['', 'Details file: ' ~ (_stig_detail_path | basename)]
+                          + _stig_report_lines[1:]) if _stig_detail_lines else _stig_report_lines }}
                   no_log: true
                   diff: false
                   ansible.builtin.copy:
                     dest: "{{ _stig_report_file.path }}"
                     mode: "{{ stig_report_mode | default('0644') }}"
                     content: >-
-                      {{ (_stig_report_lines | map('regex_replace', _stig_report_controls, ' ') |
+                      {{ (_stig_main_lines | map('regex_replace', _stig_report_controls, ' ') |
                           join(_stig_report_newline)) ~ _stig_report_newline }}
               rescue:
-                - name: Remove the incomplete report reservation
+                - name: Remove the incomplete controller reports
                   ansible.builtin.file:
-                    path: "{{ _stig_report_file.path }}"
+                    path: "{{ item }}"
                     state: absent
+                  loop: "{{ [_stig_report_file.path] + ([_stig_detail_path] if _stig_detail_lines else []) }}"
 
                 - name: Report the controller write failure
                   ansible.builtin.fail:
