@@ -89,6 +89,12 @@ stig_ckl_auto_enable_open: true
 stig_ckl_approved_ids: []
 stig_ckl_allow_unidentified: false
 
+# Use safe for unattended remediation or guided to review grouped inputs for selected Open findings.
+# Leave all three off to use the existing checklist selection and configured inputs.
+stig_cat1_mode: "off"
+stig_cat2_mode: "off"
+stig_cat3_mode: "off"
+
 stig_backup: true
 # Ask once after an interactive run if any targets have pending activation.
 stig_prompt_reboot: true

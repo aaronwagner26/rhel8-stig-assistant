@@ -9,6 +9,7 @@
   vars_files:
     - switches.yml
   vars:
+    _stig_input_overrides: "{{ _stig_guided_inputs | default({}) }}"
     # Titles and categories match the RHEL 8 V2R9 entries in FINDINGS.md.
     _stig_finding_metadata: &stig_finding_metadata
       V-230224: {title: "Disk Encryption for Data at Rest", category: "CAT I"}
@@ -173,7 +174,7 @@
     - name: Initialize per-host findings and restart state
       no_log: true
       ansible.builtin.set_fact:
-        stig_status: {}
+        stig_status: "{{ _stig_guided_deferred | default({}) }}"
         stig_changed_rules: []
         stig_reboot_required: false
       tags: [always]
@@ -406,16 +407,18 @@
             {%- else -%}
               {%- set scope = checklist.get('selected', []) + checklist.get('held_for_review', []) +
                     checklist.get('unsupported_open', []) if checklist else target.stig_run_enabled | list -%}
-              {%- set requested = target.stig_tag_scope | default([]) -%}
+              {%- set requested = target._stig_guided_report_scope | default(target.stig_tag_scope | default([])) -%}
+              {%- set scoped = target._stig_guided_report_scope is defined or requested | length > 0 -%}
               {%- set ids = (target.stig_run_enabled | list) + checklist.get('unsupported_open', []) -%}
-              {%- if requested -%}
+              {%- if scoped -%}
                 {%- set scope = scope | intersect(requested) -%}
                 {%- set ids = ids | intersect(requested) -%}
               {%- endif -%}
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
-                    'requested': requested, 'explicit_ids': target.stig_tag_explicit_ids | default(requested),
+                    'requested': requested, 'scoped': scoped,
+                    'explicit_ids': target.stig_tag_explicit_ids | default(requested),
                     'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
               {%- set report.ids = report.ids + ids -%}
               {%- if target._stig_reboot_complete | default(false) | bool -%}
@@ -446,7 +449,7 @@
           {%- set _ = report.lines.extend(['', 'Findings', '--------']) -%}
           {%- for id in report.ids | unique | sort -%}
             {%- set finding = namespace(groups={}, buckets={}, relevant=false, checklist_titles=[], checklist_categories=[]) -%}
-            {%- for target in report.targets if not target.requested or id in target.requested -%}
+            {%- for target in report.targets if not target.scoped or id in target.requested -%}
               {%- set bucket = 'skipped' -%}
               {%- if id in target.results -%}
                 {%- set outcome = target.results[id] -%}

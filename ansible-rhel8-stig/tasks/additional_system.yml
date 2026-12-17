@@ -3,15 +3,15 @@
   stig_rhel8_desktop_packages:
     action: "{{ item.action }}"
     backup: "{{ stig_backup | bool }}"
-    epel_repo_files: "{{ stig_epel_repo_files | default([]) }}"
-    mission_packages: "{{ stig_mission_packages | default([]) }}"
-    remove_packages: "{{ stig_remove_unneeded_packages | default([]) }}"
-    boot_text_approved: "{{ stig_boot_text_approved | default(false) | bool }}"
-    graphical_target_exception: "{{ stig_graphical_target_exception | default(false) | bool }}"
-    login_banner: "{{ stig_gnome_login_banner | default('') }}"
+    epel_repo_files: "{{ _stig_input_overrides.get('stig_epel_repo_files', stig_epel_repo_files | default([])) }}"
+    mission_packages: "{{ _stig_input_overrides.get('stig_mission_packages', stig_mission_packages | default([])) }}"
+    remove_packages: "{{ _stig_input_overrides.get('stig_remove_unneeded_packages', stig_remove_unneeded_packages | default([])) }}"
+    boot_text_approved: "{{ _stig_input_overrides.get('stig_boot_text_approved', stig_boot_text_approved | default(false)) | bool }}"
+    graphical_target_exception: "{{ _stig_input_overrides.get('stig_graphical_target_exception', stig_graphical_target_exception | default(false)) | bool }}"
+    login_banner: "{{ _stig_input_overrides.get('stig_gnome_login_banner', stig_gnome_login_banner | default('')) }}"
     separate_banner_text: "{{ stig_run_enabled['V-230226'] | bool }}"
-    usbguard_activation_approved: "{{ stig_usbguard_activation_approved | default(false) | bool }}"
-    usbguard_policy: "{{ (stig_usbguard_policy | default('')) if item.action == 'usbguard' else '' }}"
+    usbguard_activation_approved: "{{ _stig_input_overrides.get('stig_usbguard_activation_approved', stig_usbguard_activation_approved | default(false)) | bool }}"
+    usbguard_policy: "{{ (_stig_input_overrides.get('stig_usbguard_policy', stig_usbguard_policy | default(''))) if item.action == 'usbguard' else '' }}"
   register: stig_additional_system_results
   vars:
     _stig_system_actions:

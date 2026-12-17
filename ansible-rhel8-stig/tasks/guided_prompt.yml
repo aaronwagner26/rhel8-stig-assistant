@@ -1,0 +1,16 @@
+---
+- name: Ask for the shared input for this finding group
+  ansible.builtin.pause:
+    prompt: |-
+      Guided CAT input — {{ _stig_prompt_family.key }}
+      {{ _stig_prompt_family.text }}
+  register: _stig_prompt_response
+  no_log: true
+  tags: [always]
+
+- name: Record the run-scoped answer for this group
+  ansible.builtin.set_fact:
+    _stig_guided_answers: >-
+      {{ _stig_guided_answers | combine({_stig_prompt_family.key: _stig_prompt_response.user_input | default('')}) }}
+  no_log: true
+  tags: [always]

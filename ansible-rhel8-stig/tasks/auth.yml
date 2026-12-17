@@ -18,7 +18,7 @@
 - name: Validate and install the approved SSSD trust bundle
   when:
     - stig_run_enabled['V-230229'] | bool
-    - stig_sssd_ca_source | default('') | length > 0
+    - _stig_input_overrides.get('stig_sssd_ca_source', stig_sssd_ca_source | default('')) | length > 0
     - stig_sssd_pki.stat.isdir | default(false)
     - not (stig_sssd_ca_dest.stat.islnk | default(false))
   block:
@@ -56,7 +56,7 @@
   when:
     - stig_run_enabled['V-230229'] | bool
     - >-
-      (stig_sssd_ca_source | default('') | length == 0) or not (stig_sssd_pki.stat.isdir | default(false))
+      (_stig_input_overrides.get('stig_sssd_ca_source', stig_sssd_ca_source | default('')) | length == 0) or not (stig_sssd_pki.stat.isdir | default(false))
       or (stig_sssd_ca_dest.stat.islnk | default(false))
 
 - name: Verify and remediate selected local authentication settings
@@ -66,9 +66,9 @@
       keep_backups: "{{ stig_backup | bool }}"
       check: "{{ ansible_check_mode | bool }}"
       version: "{{ ansible_facts.distribution_version }}"
-      smartcard_ready: "{{ stig_sssd_smartcard_ready | default(false) | bool }}"
-      sudo_access_verified: "{{ stig_sudo_password_access_verified | default(false) | bool }}"
-      sudo_paths: "{{ stig_sudo_rewrite_paths | default([]) }}"
+      smartcard_ready: "{{ _stig_input_overrides.get('stig_sssd_smartcard_ready', stig_sssd_smartcard_ready | default(false)) | bool }}"
+      sudo_access_verified: "{{ _stig_input_overrides.get('stig_sudo_password_access_verified', stig_sudo_password_access_verified | default(false)) | bool }}"
+      sudo_paths: "{{ _stig_input_overrides.get('stig_sudo_rewrite_paths', stig_sudo_rewrite_paths | default([])) }}"
   ansible.builtin.script:
     cmd: "{{ (playbook_dir ~ '/files/auth_config.py') | quote }} {{ stig_auth_options | to_json | quote }}"
     executable: /usr/libexec/platform-python

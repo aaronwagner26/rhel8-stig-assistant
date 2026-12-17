@@ -38,10 +38,10 @@
       stig_rhel8_platform:
         action: audit_forwarding
         backup: "{{ stig_backup }}"
-        collector: "{{ stig_audit_collector }}"
-        collector_port: "{{ stig_audit_collector_port }}"
-        audit_log_path: "{{ stig_audit_log_path }}"
-        plain_tcp_approved: "{{ stig_audit_plain_tcp_approved }}"
+        collector: "{{ _stig_input_overrides.get('stig_audit_collector', stig_audit_collector) }}"
+        collector_port: "{{ _stig_input_overrides.get('stig_audit_collector_port', stig_audit_collector_port) }}"
+        audit_log_path: "{{ _stig_input_overrides.get('stig_audit_log_path', stig_audit_log_path) }}"
+        plain_tcp_approved: "{{ _stig_input_overrides.get('stig_audit_plain_tcp_approved', stig_audit_plain_tcp_approved) }}"
       register: stig_audit_forwarding
 
     - name: Record the audit forwarding result

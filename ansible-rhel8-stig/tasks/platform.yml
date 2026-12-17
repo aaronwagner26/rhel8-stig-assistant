@@ -5,8 +5,8 @@
     backup: "{{ stig_backup }}"
     version: "{{ ansible_facts.distribution_version }}"
     architecture: "{{ ansible_facts.architecture }}"
-    repo_files: "{{ stig_repo_files }}"
-    cloud_exception: "{{ stig_logind_cloud_exception }}"
+    repo_files: "{{ _stig_input_overrides.get('stig_repo_files', stig_repo_files) }}"
+    cloud_exception: "{{ _stig_input_overrides.get('stig_logind_cloud_exception', stig_logind_cloud_exception) }}"
   register: stig_platform_results
   vars:
     _stig_platform_actions:
@@ -50,7 +50,7 @@
       stig_rhel8_platform:
         action: grub_uefi_password
         backup: "{{ stig_backup | bool }}"
-        grub_password_reviewed: "{{ stig_grub_password_reviewed | default(false) | bool }}"
+        grub_password_reviewed: "{{ _stig_input_overrides.get('stig_grub_password_reviewed', stig_grub_password_reviewed | default(false)) | bool }}"
         grub_password: "{{ stig_grub_password | default('') }}"
       register: stig_grub_password_result
 
@@ -90,7 +90,7 @@
         action: logind
         backup: "{{ stig_backup }}"
         version: "{{ ansible_facts.distribution_version }}"
-        cloud_exception: "{{ stig_logind_cloud_exception }}"
+        cloud_exception: "{{ _stig_input_overrides.get('stig_logind_cloud_exception', stig_logind_cloud_exception) }}"
       register: stig_logind_result
       notify: Restart systemd-logind
 

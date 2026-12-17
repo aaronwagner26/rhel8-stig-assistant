@@ -8,7 +8,7 @@
         backup: "{{ stig_backup }}"
         enable_fapolicyd: "{{ stig_run_enabled['V-244545'] }}"
         enforce_fapolicyd: "{{ stig_run_enabled['V-244546'] }}"
-        fapolicyd_reviewed: "{{ stig_fapolicyd_enforcement_reviewed }}"
+        fapolicyd_reviewed: "{{ _stig_input_overrides.get('stig_fapolicyd_enforcement_reviewed', stig_fapolicyd_enforcement_reviewed) }}"
       register: stig_fapolicyd_result
 
     - name: Record fapolicyd results

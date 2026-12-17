@@ -85,6 +85,29 @@ Append `--skip-tags network` to your existing command to skip the network group,
 
 To exclude individual findings, pass a comma-separated list such as `--skip-tags V-230484,V-230496`. These exclusions take precedence over tag and checklist selection. Leave the `always` tag available for initialization, checklist processing, and report creation. The four SSH algorithm findings use a shared system crypto policy, so skipping one of those findings still allows an enabled companion to change that policy.
 
+### Use safe or guided checklist remediation
+
+Set `stig_cat2_mode=safe` to run the automatic CAT II set against matching Open checklist findings. This set covers V-230233, V-230471, V-274877, V-288831, and V-244536 where applicable. An immutable audit configuration may require a separate approved reboot to load staged rules. The existing task checks still apply.
+
+Set `stig_cat2_mode=guided` to include the automatic set and offer a controller prompt for shared inputs and approvals before any target changes. The prompt lists the eligible hosts for each setting. Choose `keep` to retain usable configured values and only answer missing inputs, `review` to review every input, or `safe` to run automatic fixes only. At an individual prompt, you can keep a usable value, enter a replacement, or skip the finding. Answers apply only to the listed eligible hosts and the current run. The playbook shows the proposed assignments and asks for confirmation before applying the guided decisions.
+
+```bash
+ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
+  -e 'stig_ckl_dir=/secure/checklists' -e stig_cat2_mode=guided --tags cat2 --check
+```
+
+The other category switches are `stig_cat1_mode` and `stig_cat3_mode`. Set any combination of the three switches to `off`, `safe`, or `guided`. When you select a mode, the run is limited to the categories with active modes and still honors `--limit`, run tags, skip tags, and the checklist selection policy. The CAT I automatic set is V-230530. CAT III remediation uses guided approvals for the Chrony settings and protocol or module restrictions because those controls can affect host workloads. Keep all three modes `off` to use the existing workflow.
+
+When a prompt allows different values by scope, supply a JSON object with `default`, `groups`, or `hosts` entries. Group names come from the inventory. Host keys can be inventory names or their target IPs. For example, a shared NTP answer for two groups looks like this. Substitute the servers approved for those groups.
+
+```json
+{"groups":{"web":{"stig_ntp_servers":["time-a.example.org"]},"lab":{"stig_ntp_servers":["time-b.example.org"]}}}
+```
+
+For a change that requires approval, `approve` applies to the listed eligible hosts. In JSON, put `"approve":true` inside just the approved group or host's settings. Press Enter at an approval prompt to defer it. Review-only findings still use their existing checks or evidence messages.
+
+The guided workflow works with `--check`, which still connects to the managed hosts for checks. The controller-only checklist preview stays prompt-free. For unattended runs use `safe`. If guided input is unavailable, eligible automatic work can continue and the report explains what needs review. The existing reboot decision is separate.
+
 ## Read the final STIG summary
 
 The report has separate sections for targets, findings, per-IP totals, and any pending or completed reboots. Each finding starts with an outcome, finding ID, and STIG category, and ends with the IPs that share the result message. For example, `[Needs review]      V-230224 [CAT I] — Manual remediation - Disk Encryption for Data at Rest — [192.0.2.10, 192.0.2.11]`. A **Mixed outcomes** label indicates that those hosts contribute to different per-IP totals. Open findings outside the playbook use the checklist's title and base severity when available and consistent. An unavailable or conflicting severity displays as **CAT unknown**. A finding selected on only some hosts shows the other hosts' skip reason on a separate line. Findings disabled or outside checklist selection on every host are omitted by default. Add `-e '{"stig_summary_show_unselected":true}'` to include them and show the individual files matched in folder mode and the selection modes.

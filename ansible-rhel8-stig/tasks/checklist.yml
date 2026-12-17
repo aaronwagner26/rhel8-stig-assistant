@@ -23,14 +23,27 @@
 - name: Determine whether this run uses checklists
   ansible.builtin.set_fact:
     _stig_ckl_requested: "{{ stig_ckl_file | length > 0 or stig_ckl_files | length > 0 or stig_ckl_dir | length > 0 }}"
+    _stig_guided_modes:
+      cat1: "{{ stig_cat1_mode }}"
+      cat2: "{{ stig_cat2_mode }}"
+      cat3: "{{ stig_cat3_mode }}"
+    _stig_guided_requested: "{{ [stig_cat1_mode, stig_cat2_mode, stig_cat3_mode] | difference(['off']) | length > 0 }}"
   tags: [always]
 
 - name: Resolve checklist selections before the first host is changed
   when:
     - inventory_hostname == ansible_play_hosts_all[0]
-    - _stig_ckl_requested
+    - _stig_ckl_requested or _stig_guided_requested
   tags: [always]
   block:
+    - name: Require a checklist for safe or guided CAT modes
+      ansible.builtin.assert:
+        that:
+          - _stig_guided_modes.values() | list | difference(['off', 'safe', 'guided']) | length == 0
+          - not _stig_guided_requested or _stig_ckl_requested
+        fail_msg: Set each CAT mode to off, safe, or guided, and provide a checklist for any enabled mode.
+        quiet: true
+
     - name: Identify the endpoints of all targeted inventory hosts
       no_log: true
       ansible.builtin.set_fact:
@@ -67,6 +80,172 @@
           approved: "{{ stig_ckl_approved_ids }}"
           auto_enable_open: "{{ stig_ckl_auto_enable_open }}"
           allow_unidentified: "{{ stig_ckl_allow_unidentified }}"
+
+    - name: Plan safe and guided findings on the controller before changing targets
+      when: _stig_guided_requested
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        ansible_become: false
+        _stig_guided_program: "{{ playbook_dir ~ '/files/guided_remediation.py' }}"
+        _stig_guided_input_names:
+          - stig_repo_files
+          - stig_sshd_restart_reviewed
+          - stig_system_crypto_change_reviewed
+          - stig_grub_password_reviewed
+          - stig_audit_collector
+          - stig_audit_collector_port
+          - stig_audit_plain_tcp_approved
+          - stig_audit_log_path
+          - stig_logind_cloud_exception
+          - stig_fapolicyd_enforcement_reviewed
+          - stig_nodev_mounts
+          - stig_owner_repairs
+          - stig_group_repairs
+          - stig_usb_rebuild_initramfs
+          - stig_noexec_home_mounts
+          - stig_nfs_mounts
+          - stig_public_directory_owner_repairs
+          - stig_public_directory_group_repairs
+          - stig_home_root_group_repairs
+          - stig_home_content_group_repairs
+          - stig_ntp_servers
+          - stig_ipv4_router
+          - stig_firewalld_start_reviewed
+          - stig_dns_servers
+          - stig_dns_nm_connection_uuid
+          - stig_dns_static_resolv_conf
+          - stig_dns_cloud_ha_exception
+          - stig_loaded_module_block_reviewed
+          - stig_ipv4_rp_filter_reviewed
+          - stig_ipv4_redirects_live_reviewed
+          - stig_sssd_smartcard_ready
+          - stig_sssd_ca_source
+          - stig_sudo_password_access_verified
+          - stig_sudo_rewrite_paths
+          - stig_epel_repo_files
+          - stig_mission_packages
+          - stig_remove_unneeded_packages
+          - stig_boot_text_approved
+          - stig_graphical_target_exception
+          - stig_gnome_login_banner
+          - stig_usbguard_activation_approved
+        _stig_guided_payload:
+          selection: "{{ _stig_ckl_selection.stdout | from_json }}"
+          targets: "{{ _stig_ckl_endpoints }}"
+          groups: "{{ groups }}"
+          modes: "{{ _stig_guided_modes }}"
+          configured: |-
+            {%- set settings = {} -%}
+            {%- for name in _stig_guided_input_names -%}
+              {%- set _ = settings.update({name: vars[name]}) -%}
+            {%- endfor -%}
+            {{- settings -}}
+          configured_hosts: |-
+            {%- set settings = {} -%}
+            {%- for host in ansible_play_hosts_all if hostvars[host].stig_ntp_server_approved | default(false) | bool -%}
+              {%- set _ = settings.update({host: {'stig_ntp_server_approved': true}}) -%}
+            {%- endfor -%}
+            {{- settings -}}
+          preview:
+            run_tags: "{{ ansible_run_tags | default(['all']) }}"
+            skip_tags: "{{ ansible_skip_tags | default([]) }}"
+            skip_network: "{{ stig_skip_network | bool }}"
+            rule_groups: "{{ _stig_rule_groups }}"
+            findings: "{{ _stig_finding_metadata }}"
+      block:
+        - name: Find shared inputs for the selected Open findings
+          ansible.builtin.command:
+            argv: ["{{ ansible_playbook_python }}", "{{ _stig_guided_program }}", plan]
+            stdin: "{{ _stig_guided_payload | to_json }}"
+          delegate_to: localhost
+          check_mode: false
+          changed_when: false
+          no_log: true
+          register: _stig_guided_preflight
+
+        - name: Record the proposed CAT plan and initialize the answers
+          ansible.builtin.set_fact:
+            _stig_guided_plan: "{{ _stig_guided_preflight.stdout | from_json }}"
+            _stig_guided_answers: {}
+          no_log: true
+
+        - name: Choose CAT remediation mode
+          ansible.builtin.pause:
+            prompt: |-
+              {{ _stig_guided_plan.lines | join('\n') }}
+              Type keep to retain configured values and ask only for what is missing,
+              review to edit grouped inputs,
+              safe or Enter to use automatic fixes only, or cancel to stop before any changes.
+          register: _stig_guided_menu
+          when: _stig_guided_plan.prompts | length > 0
+
+        - name: Read the CAT remediation choice
+          ansible.builtin.set_fact:
+            _stig_guided_choice: "{{ (_stig_guided_menu.user_input | default('') | trim | lower) or 'safe' }}"
+
+        - name: Validate the CAT remediation choice
+          ansible.builtin.assert:
+            that:
+              - _stig_guided_choice in ['safe', 'keep', 'review']
+            fail_msg: The CAT run stopped before making target changes. Use safe, keep, or review to proceed on a new run.
+            quiet: true
+
+        - name: Review each shared input once across its eligible hosts
+          ansible.builtin.include_tasks:
+            file: "{{ playbook_dir ~ '/tasks/guided_prompt.yml' }}"
+            apply:
+              tags: [always]
+          loop: >-
+            {{ _stig_guided_plan.prompts if _stig_guided_choice == 'review' else
+               (_stig_guided_plan.missing_prompts | default([]) if _stig_guided_choice == 'keep' else []) }}
+          loop_control:
+            loop_var: _stig_prompt_family
+            label: "{{ _stig_prompt_family.key }}"
+
+        - name: Apply input precedence and validate the grouped plan
+          ansible.builtin.command:
+            argv: ["{{ ansible_playbook_python }}", "{{ _stig_guided_program }}", resolve]
+            stdin: >-
+              {{ {'plan': _stig_guided_plan, 'choice': _stig_guided_choice, 'answers': _stig_guided_answers} | to_json }}
+          delegate_to: localhost
+          check_mode: false
+          changed_when: false
+          no_log: true
+          register: _stig_guided_candidate
+
+        - name: Keep the resolved CAT plan on the controller
+          ansible.builtin.set_fact:
+            _stig_guided_result: "{{ _stig_guided_candidate.stdout | from_json }}"
+          no_log: true
+
+        - name: Confirm the grouped CAT plan
+          ansible.builtin.pause:
+            prompt: |-
+              {{ _stig_guided_result.lines | join('\n') }}
+              Type yes to confirm these guided changes, or press Enter to use automatic fixes only.
+          register: _stig_guided_confirmation
+          when: _stig_guided_result.requires_confirmation | bool
+
+        - name: Retain only automatic fixes when guided changes are unconfirmed
+          when:
+            - _stig_guided_result.requires_confirmation | bool
+            - (_stig_guided_confirmation.user_input | default('') | trim | lower) != 'yes'
+          block:
+            - name: Resolve the automatic set without guided inputs
+              ansible.builtin.command:
+                argv: ["{{ ansible_playbook_python }}", "{{ _stig_guided_program }}", resolve]
+                stdin: "{{ {'plan': _stig_guided_plan, 'choice': 'safe', 'answers': {}} | to_json }}"
+              delegate_to: localhost
+              check_mode: false
+              changed_when: false
+              no_log: true
+              register: _stig_guided_safe
+
+            - name: Use automatic fixes for this run
+              ansible.builtin.set_fact:
+                _stig_guided_result: "{{ _stig_guided_safe.stdout | from_json }}"
+              no_log: true
   rescue:
     - name: Remove the standalone role when checklist preflight fails
       ansible.builtin.file:
@@ -161,4 +340,22 @@
       {{ stig_run_enabled | combine(dict(stig_skipped_by_operator |
           zip([false] * (stig_skipped_by_operator | length)))) }}
   when: stig_skipped_by_operator | length > 0
+  tags: [always]
+
+- name: Apply the run-scoped CAT inputs and finding selections for this host
+  no_log: true
+  ansible.builtin.set_fact:
+    _stig_guided_inputs: "{{ _stig_guided_host.inputs }}"
+    _stig_guided_deferred: "{{ _stig_guided_host.deferred }}"
+    _stig_guided_report_scope: "{{ _stig_guided_resolved.scope }}"
+    stig_run_enabled: >-
+      {{ stig_run_enabled | combine(dict(_stig_guided_disabled |
+          zip([false] * (_stig_guided_disabled | length)))) }}
+  vars:
+    _stig_guided_resolved: "{{ hostvars[ansible_play_hosts_all[0]]._stig_guided_result }}"
+    _stig_guided_host: "{{ _stig_guided_resolved.hosts[inventory_hostname] }}"
+    _stig_guided_disabled: >-
+      {{ stig_run_enabled | dict2items | selectattr('value', 'equalto', true) | map(attribute='key') | list
+           | difference(_stig_guided_host.enabled) }}
+  when: _stig_guided_requested
   tags: [always]

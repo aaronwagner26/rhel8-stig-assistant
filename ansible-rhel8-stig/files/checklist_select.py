@@ -484,7 +484,7 @@ def select(options):
     return result
 
 
-def preview_lines(selection, targets, preview):
+def allowed_finding_ids(preview):
     run_tags = set(preview["run_tags"])
     run_id_tags = {tag.upper() for tag in run_tags}
     run_category_tags = {tag.lower() for tag in run_tags}
@@ -497,13 +497,17 @@ def preview_lines(selection, targets, preview):
     skip_all = bool(skip_tags.intersection({"all", "tagged"}))
     finding_tags = {ident: CATEGORY_TAGS.get(finding["category"])
                     for ident, finding in preview["findings"].items()}
-    allowed = {
+    return {
         ident for group, ids in preview["rule_groups"].items()
         if not skip_all and group not in skip_named_tags
         for ident in ids
         if (run_all or group in run_tags or ident in run_id_tags or finding_tags.get(ident) in run_category_tags)
         and ident not in skip_id_tags and finding_tags.get(ident) not in skip_named_tags
     }
+
+
+def preview_lines(selection, targets, preview):
+    allowed = allowed_finding_ids(preview)
     by_finding = defaultdict(set)
     unmatched = []
     empty = []
