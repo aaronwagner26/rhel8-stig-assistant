@@ -210,7 +210,7 @@ INPUT_HELP = {
     "stig_graphical_target_exception": "Yes retains the existing graphical boot target for an approved exception.",
     "stig_firewalld_start_reviewed": "Yes permits starting firewalld and enabling it at boot after access has been tested.",
     "stig_sshd_restart_reviewed": "Yes permits restarting the active SSH daemon when the configuration changes.",
-    "stig_usbguard_policy_file": "Enter the path to the approved policy file. Press Enter to use the existing policy.",
+    "stig_usbguard_policy_file": "Enter an approved policy file on the Ansible server. If left unset, the task can use a configured inline policy or the approved policy already on the host.",
     "stig_gnome_login_banner": "Type the approved banner on one line, or enter file followed by the path to an approved text file on the Ansible server.",
 }
 
@@ -272,7 +272,7 @@ def input_prompt(key, example, current):
     else:
         hint = "Example — " + (example or "12345678-1234-1234-1234-123456789abc")
     return {"key": key, "text": "\n\n".join(fill(part, width=84) for part in (
-        INPUT_LABELS[key], INPUT_HELP.get(key, ""), "Current value — " + display_value(key, current),
+        INPUT_LABELS[key], INPUT_HELP.get(key, ""), "Playbook value for this run — " + display_value(key, current),
         hint,
     ) if part)}
 
@@ -281,11 +281,12 @@ def prompt_for(key, record, hosts, targets, groups, configured):
     configured = configured_values(configured, record)
     selected = {rule for rules in hosts.values() for rule in rules}
     ids = sorted(selected)
+    names = fields_for(record, selected)
     fields = [dict(input_prompt(name, record.example[name], configured.get(name)),
                    ids=sorted(SCOPED_INPUTS.get(name, selected).intersection(selected)))
-              for name in fields_for(record, selected)]
-    current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured[name]))
-               for name in fields_for(record, selected) if configured.get(name) not in (None, "", [], {})]
+              for name in names]
+    current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured.get(name)))
+               for name in names]
     host_labels = [endpoint_label(host, targets) for host in sorted(hosts)]
     eligible_groups = [name for name, members in sorted(groups.items())
                        if name not in {"all", "ungrouped"} and set(members).intersection(hosts)]
@@ -294,7 +295,10 @@ def prompt_for(key, record, hosts, targets, groups, configured):
         "What changes\n" + fill("{} — {}".format(record.title, ", ".join(ids)), width=84),
         "Before you approve\n" + fill(record.note, width=84) if record.note else "",
         "Affected IPs ({})\n{}".format(len(hosts), fill(", ".join(host_labels), width=84)),
-        "Configured values\n" + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current) if current else "",
+        ("Playbook inputs for this run\n"
+         "Values come from the playbook and any extra-var overrides.\n"
+         + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current))
+        if current else "Playbook inputs for this run\n  This item has no value to keep. Option 3 prepares the change for review.",
     ) if part)}
 
 

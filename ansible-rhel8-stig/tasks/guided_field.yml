@@ -6,7 +6,7 @@
 
       {{ _stig_prompt_field.text }}
 
-      Your value (Enter keeps the current setting):
+      Your value (Enter keeps the displayed playbook input):
   register: _stig_prompt_field_response
   no_log: true
   tags: [always]

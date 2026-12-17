@@ -7,7 +7,7 @@
       {{ _stig_prompt_family.text }}
 
         1. Skip this item.
-        2. Keep the values already configured.
+        2. Keep the playbook inputs shown above. Any Not set values stay unset.
         3. {{ 'Enter or change values for this item.' if _stig_prompt_family.fields | default([]) | length else 'Include this item in the plan.' }}
 
       The playbook will show your plan for confirmation before applying guided changes.

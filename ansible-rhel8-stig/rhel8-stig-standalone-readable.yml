@@ -4032,7 +4032,7 @@
 
                   {{ _stig_prompt_field.text }}
 
-                  Your value (Enter keeps the current setting):
+                  Your value (Enter keeps the displayed playbook input):
               register: _stig_prompt_field_response
               no_log: true
               tags: [always]
@@ -4053,7 +4053,7 @@
                   {{ _stig_prompt_family.text }}
 
                     1. Skip this item.
-                    2. Keep the values already configured.
+                    2. Keep the playbook inputs shown above. Any Not set values stay unset.
                     3. {{ 'Enter or change values for this item.' if _stig_prompt_family.fields | default([]) | length else 'Include this item in the plan.' }}
 
                   The playbook will show your plan for confirmation before applying guided changes.
@@ -5443,7 +5443,7 @@
                 "stig_graphical_target_exception": "Yes retains the existing graphical boot target for an approved exception.",
                 "stig_firewalld_start_reviewed": "Yes permits starting firewalld and enabling it at boot after access has been tested.",
                 "stig_sshd_restart_reviewed": "Yes permits restarting the active SSH daemon when the configuration changes.",
-                "stig_usbguard_policy_file": "Enter the path to the approved policy file. Press Enter to use the existing policy.",
+                "stig_usbguard_policy_file": "Enter an approved policy file on the Ansible server. If left unset, the task can use a configured inline policy or the approved policy already on the host.",
                 "stig_gnome_login_banner": "Type the approved banner on one line, or enter file followed by the path to an approved text file on the Ansible server.",
             }
 
@@ -5505,7 +5505,7 @@
                 else:
                     hint = "Example — " + (example or "12345678-1234-1234-1234-123456789abc")
                 return {"key": key, "text": "\n\n".join(fill(part, width=84) for part in (
-                    INPUT_LABELS[key], INPUT_HELP.get(key, ""), "Current value — " + display_value(key, current),
+                    INPUT_LABELS[key], INPUT_HELP.get(key, ""), "Playbook value for this run — " + display_value(key, current),
                     hint,
                 ) if part)}
 
@@ -5514,11 +5514,12 @@
                 configured = configured_values(configured, record)
                 selected = {rule for rules in hosts.values() for rule in rules}
                 ids = sorted(selected)
+                names = fields_for(record, selected)
                 fields = [dict(input_prompt(name, record.example[name], configured.get(name)),
                                ids=sorted(SCOPED_INPUTS.get(name, selected).intersection(selected)))
-                          for name in fields_for(record, selected)]
-                current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured[name]))
-                           for name in fields_for(record, selected) if configured.get(name) not in (None, "", [], {})]
+                          for name in names]
+                current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured.get(name)))
+                           for name in names]
                 host_labels = [endpoint_label(host, targets) for host in sorted(hosts)]
                 eligible_groups = [name for name, members in sorted(groups.items())
                                    if name not in {"all", "ungrouped"} and set(members).intersection(hosts)]
@@ -5527,7 +5528,10 @@
                     "What changes\n" + fill("{} — {}".format(record.title, ", ".join(ids)), width=84),
                     "Before you approve\n" + fill(record.note, width=84) if record.note else "",
                     "Affected IPs ({})\n{}".format(len(hosts), fill(", ".join(host_labels), width=84)),
-                    "Configured values\n" + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current) if current else "",
+                    ("Playbook inputs for this run\n"
+                     "Values come from the playbook and any extra-var overrides.\n"
+                     + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current))
+                    if current else "Playbook inputs for this run\n  This item has no value to keep. Option 3 prepares the change for review.",
                 ) if part)}
 
 
@@ -7000,7 +7004,10 @@
                   {{ _stig_guided_plan.lines | join(_stig_prompt_newline) }}
                   {{ 'This run is in check mode. Answers are used to preview changes.' if ansible_check_mode else 'The playbook will show the plan before applying any guided changes.' }}
 
-                    1. Keep configured values and ask only for what is missing.
+                  Inputs come from your playbook settings and any -e overrides.
+                  Guided questions appear before checking the live settings on your VMs.
+
+                    1. Keep usable playbook inputs and ask only for what is missing.
                     2. Review each item and choose which values to use.
                     3. Continue with automatic fixes only (Enter).
                     4. Cancel this run.

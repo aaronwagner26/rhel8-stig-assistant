@@ -179,7 +179,10 @@
               {{ _stig_guided_plan.lines | join(_stig_prompt_newline) }}
               {{ 'This run is in check mode. Answers are used to preview changes.' if ansible_check_mode else 'The playbook will show the plan before applying any guided changes.' }}
 
-                1. Keep configured values and ask only for what is missing.
+              Inputs come from your playbook settings and any -e overrides.
+              Guided questions appear before checking the live settings on your VMs.
+
+                1. Keep usable playbook inputs and ask only for what is missing.
                 2. Review each item and choose which values to use.
                 3. Continue with automatic fixes only (Enter).
                 4. Cancel this run.

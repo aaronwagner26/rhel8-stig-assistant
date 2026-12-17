@@ -91,6 +91,8 @@ Set `stig_cat2_mode=safe` to run the automatic CAT II set against matching Open 
 
 Set `stig_cat2_mode=guided` to include the automatic set and answer questions on the controller before any target changes. The first menu lets you retain usable configured values and answer what's missing, review settings, run automatic fixes only, or cancel. Each guided task header shows the STIG ID or the IDs that share its setting. The question describes the proposed change, what to verify before approving it, and the eligible IPs. Press Enter at the decision prompt to skip that item. Choose **Keep** to use a configured value and **Prepare** to enter values or request the displayed change for review.
 
+**Keep** uses the inputs shown under **Playbook inputs for this run**, including the shipped defaults, any values you edited, and overrides passed with `-e` or `-e @site-vars.yml`. The prompts appear before the playbook checks the live settings on the target hosts. Empty values such as an unset NTP server list show **Not set**. If a required input is missing or an approval is **No**, keeping that value can leave the finding for review.
+
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
   -e 'stig_ckl_dir=/secure/checklists' -e stig_cat2_mode=guided --tags cat2 --check
