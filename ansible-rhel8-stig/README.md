@@ -54,14 +54,14 @@ Checklist mode automatically turns on every supported Open finding for that host
 
 ### Preview the checklist selection
 
-Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and save a timestamped `stig-preview` report under `/opt/ansible/logs`. The playbook prints the path after saving and makes zero remote connections in preview mode. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
+Add `-e stig_ckl_preview=true` to your checklist command to read the checklists on the Ansible controller and save a timestamped `stig-preview` report under `/opt/ansible/logs`. The playbook prints the path after saving and makes zero remote connections in preview mode. It works with `stig_ckl_dir`, `stig_ckl_file`, and `stig_ckl_files`, and honors `--limit`, category and task group tags, and individual `--skip-tags V-...` exclusions. Keep the `always` tag available for the preview tasks.
 
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
-  -e stig_ckl_dir=/secure/checklists -e stig_ckl_preview=true
+  -e stig_ckl_dir=/secure/checklists -e stig_ckl_preview=true --tags cat2
 ```
 
-Each selected finding appears once, under the IPs that selected it. A target with no match or no selected findings is listed on a single status line. The preview shows which findings the remediation run would evaluate. Whether a finding changes depends on the host, its prerequisites, and any required approvals. Use `--check` on the regular remediation command for a host-level dry run.
+Each selected finding appears once, with the matching IP addresses at the end of the line. A target with no match or no selected findings is listed on a single status line. The preview shows which findings the remediation run would evaluate. Whether a finding changes depends on the host, its prerequisites, and any required approvals. Use `--check` on the regular remediation command for a host-level dry run.
 
 ## Run or skip specific findings
 

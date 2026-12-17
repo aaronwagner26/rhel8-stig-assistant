@@ -4940,7 +4940,7 @@
                     if (run_all or group in run_tags or ident in run_id_tags or finding_tags.get(ident) in run_category_tags)
                     and ident not in skip_id_tags and finding_tags.get(ident) not in skip_named_tags
                 }
-                by_finding = defaultdict(list)
+                by_finding = defaultdict(set)
                 unmatched = []
                 empty = []
                 folder_summary = {}
@@ -4961,21 +4961,17 @@
                     if not selected:
                         empty.append(label)
                     for ident in selected:
-                        by_finding[ident].append(label)
+                        by_finding[ident].add(endpoint)
 
-                by_hosts = defaultdict(list)
-                for ident, hosts in sorted(by_finding.items()):
-                    by_hosts[tuple(hosts)].append(ident)
                 lines = ["Checklist preview — selected Open findings"]
                 if directory:
                     lines.extend(("", "Checklist folder: " + directory, ""))
                 elif sources:
                     lines.extend(("", *sources, ""))
-                for hosts in sorted(by_hosts, key=lambda group: (-len(group), group)):
-                    lines.append(", ".join(hosts))
-                    for ident in by_hosts[hosts]:
-                        finding = preview["findings"][ident]
-                        lines.append("  {} [{}]  {}".format(ident, finding["category"], finding["title"]))
+                for ident, endpoints in sorted(by_finding.items()):
+                    finding = preview["findings"][ident]
+                    lines.append("{} [{}]  {} — [{}]".format(
+                        ident, finding["category"], finding["title"], ", ".join(sorted(endpoints))))
                 if empty:
                     lines.append("No selected Open findings — " + ", ".join(empty))
                 if unmatched:
