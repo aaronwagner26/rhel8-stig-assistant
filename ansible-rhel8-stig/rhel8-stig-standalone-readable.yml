@@ -7,6 +7,7 @@
 # Add -e stig_ckl_dir=/path/to/checklists to match files against the inventory.
 # Add -e stig_ckl_preview=true to list selected Open findings without connecting.
 # Use --tags V-230494 for a targeted finding or --skip-tags V-230494 to exclude it.
+# Use --tags cat1, cat2, or cat3 to narrow the selection to that category.
 # Each run saves a timestamped report in /opt/ansible/logs on the Ansible controller.
 # Set stig_report_dir or stig_report_become=true if the controller needs a different location or sudo.
 # Checklist mode automatically enables all supported Open findings by default.
@@ -226,15 +227,107 @@
              V-230274, V-230372, V-230271, V-272484]
       system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]
 
-    # Omit skipped IDs from the task tags so they cannot suppress sibling findings in a shared group.
-    _stig_rule_tags: |-
-      {%- set skipped = ansible_skip_tags | default([]) | map('upper') | list -%}
+    # Use the same categories as the STIG report and checklist preview.
+    _stig_category_ids: |-
       {%- set tags = {} -%}
-      {%- for group, ids in _stig_rule_groups.items() -%}
-        {%- set available = ids | reject('in', skipped) | list -%}
-        {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list)}) -%}
+      {%- for tag, category in {'cat1': 'CAT I', 'cat2': 'CAT II', 'cat3': 'CAT III'}.items() -%}
+        {%- set ids = _stig_finding_metadata | dict2items | selectattr('value.category', 'equalto', category)
+              | map(attribute='key') | list -%}
+        {%- set _ = tags.update({tag: ids}) -%}
       {%- endfor -%}
       {{- tags -}}
+
+    # Omit skipped finding and category tags so Ansible does not suppress sibling findings in a shared group.
+    _stig_rule_tags: |-
+      {%- set skipped = ansible_skip_tags | default([]) | map('lower') | list -%}
+      {%- set requested = ansible_run_tags | default([]) -%}
+      {%- set tags = {} -%}
+      {%- for group, ids in _stig_rule_groups.items() -%}
+        {%- set available = ids | reject('in', skipped | map('upper') | list) | list -%}
+        {%- set categories = [] -%}
+        {%- for tag, category_ids in _stig_category_ids.items()
+            if tag not in skipped and (available | intersect(category_ids) | length > 0) -%}
+          {%- set _ = categories.extend([tag] + (requested | select('match', '(?i)^' ~ tag ~ '$') | list)) -%}
+        {%- endfor -%}
+        {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list) + categories}) -%}
+      {%- endfor -%}
+      {{- tags -}}
+    # Titles and categories match the RHEL 8 V2R9 entries in FINDINGS.md.
+    _stig_finding_metadata: &stig_finding_metadata
+      V-230224: {title: "Disk Encryption for Data at Rest", category: "CAT I"}
+      V-244541: {title: "Reject null passwords in password-auth", category: "CAT I"}
+      V-268322: {title: "Reject null passwords in system-auth", category: "CAT I"}
+      V-230251: {title: "Restrict SSH server MACs", category: "CAT I"}
+      V-230252: {title: "Restrict SSH server ciphers", category: "CAT I"}
+      V-230264: {title: "Verify signatures of packages from repositories", category: "CAT I"}
+      V-272482: {title: "Restrict SSH client MACs", category: "CAT I"}
+      V-272483: {title: "Restrict SSH client ciphers", category: "CAT I"}
+      V-288829: {title: "Use approved OpenSSL cryptography", category: "CAT I"}
+      V-230329: {title: "Disable unattended graphical logon", category: "CAT I"}
+      V-230530: {title: "Disable the graphical Ctrl-Alt-Delete binding", category: "CAT I"}
+      V-230233: {title: "Set sufficient shadow password hashing rounds", category: "CAT II"}
+      V-230279: {title: "Clear freed memory", category: "CAT II"}
+      V-230301: {title: "Apply nodev to non-root local partitions", category: "CAT II"}
+      V-230479: {title: "Offload audit records", category: "CAT II"}
+      V-230503: {title: "Disable USB mass storage", category: "CAT II"}
+      V-244546: {title: "Enforce an application allowlist with final deny-all", category: "CAT II"}
+      V-257258: {title: "End idle user sessions on RHEL 8.7 or newer", category: "CAT II"}
+      V-272484: {title: "Elevate sudo into the approved SELinux context", category: "CAT II"}
+      V-274877: {title: "Audit privileged cron changes", category: "CAT II"}
+      V-279929: {title: "Exit idle interactive command shells", category: "CAT II"}
+      V-230287: {title: "Restrict SSH private host key permissions", category: "CAT II"}
+      V-230376: {title: "Limit smart-card cached authentication to one day", category: "CAT II"}
+      V-244528: {title: "Disable unapproved SSH GSSAPI authentication", category: "CAT II"}
+      V-244533: {title: "Enable pam_faillock in system-auth", category: "CAT II"}
+      V-244534: {title: "Enable pam_faillock in password-auth", category: "CAT II"}
+      V-230271: {title: "Require a password for privilege escalation", category: "CAT II"}
+      V-230229: {title: "Validate PKI certificate chains", category: "CAT II"}
+      V-230274: {title: "Check MFA certificate revocation status", category: "CAT II"}
+      V-230372: {title: "Use smart-card MFA for interactive accounts", category: "CAT II"}
+      V-230471: {title: "Restrict who can change audit policy", category: "CAT II"}
+      V-230484: {title: "Synchronize against approved time sources", category: "CAT II"}
+      V-230504: {title: "Use firewall deny-by-default with exceptions", category: "CAT II"}
+      V-251713: {title: "Enable the password complexity module in system-auth", category: "CAT II"}
+      V-288831: {title: "Audit successful and unsuccessful useradd usage", category: "CAT II"}
+      V-230327: {title: "Ensure local files have valid group owners", category: "CAT II"}
+      V-244544: {title: "Run a host firewall", category: "CAT II"}
+      V-230326: {title: "Ensure local files have valid user owners", category: "CAT II"}
+      V-250317: {title: "Disable IPv4 forwarding unless a router", category: "CAT II"}
+      V-230243: {title: "Set the sticky bit on public directories", category: "CAT II"}
+      V-244531: {title: "Restrict interactive home directory contents to 0750 or less", category: "CAT II"}
+      V-230257: {title: "Prevent group or world writes to system commands", category: "CAT II"}
+      V-244545: {title: "Enable fapolicyd", category: "CAT II"}
+      V-230302: {title: "Prevent execution on filesystems containing user homes", category: "CAT II"}
+      V-230316: {title: "Configure redundant DNS resolvers", category: "CAT II"}
+      V-230318: {title: "Use approved owners for world-writable directories", category: "CAT II"}
+      V-230319: {title: "Use approved groups for world-writable directories", category: "CAT II"}
+      V-230322: {title: "Group-own each local interactive home by the owner's primary group", category: "CAT II"}
+      V-230351: {title: "Lock the session when the smart card is removed", category: "CAT II"}
+      V-230492: {title: "Prevent packages from being installed from EPEL", category: "CAT II"}
+      V-230560: {title: "Keep iprutils only where mission essential", category: "CAT II"}
+      V-230561: {title: "Keep tuned only where mission essential", category: "CAT II"}
+      V-244519: {title: "Show the required graphical login banner", category: "CAT II"}
+      V-244532: {title: "Group-own local interactive home contents by groups the owner belongs to", category: "CAT II"}
+      V-244536: {title: "Hide the user list at graphical login", category: "CAT II"}
+      V-251718: {title: "Use a text default target unless graphical boot is approved", category: "CAT II"}
+      V-230494: {title: "Disable ATM", category: "CAT III"}
+      V-230495: {title: "Disable CAN", category: "CAT III"}
+      V-230496: {title: "Disable SCTP", category: "CAT III"}
+      V-230497: {title: "Disable TIPC", category: "CAT III"}
+      V-230498: {title: "Disable cramfs mounts", category: "CAT III"}
+      V-230499: {title: "Disable IEEE 1394 FireWire", category: "CAT III"}
+      V-230223: {title: "Use the systemwide FIPS cryptographic policy", category: "CAT I"}
+      V-230234: {title: "Require UEFI GRUB maintenance authentication", category: "CAT I"}
+      V-288830: {title: "Make sshd inherit the systemwide crypto policy", category: "CAT I"}
+      V-230226: {title: "Set the approved graphical logon notice text", category: "CAT II"}
+      V-230306: {title: "Prevent execution on imported NFS filesystems", category: "CAT II"}
+      V-230307: {title: "Ignore special devices on imported NFS filesystems", category: "CAT II"}
+      V-230308: {title: "Ignore setuid and setgid bits on imported NFS filesystems", category: "CAT II"}
+      V-230352: {title: "Lock idle GNOME sessions within 10 minutes", category: "CAT II"}
+      V-230524: {title: "Block unauthorized USB peripherals", category: "CAT II"}
+      V-244525: {title: "Close unresponsive SSH sessions within 10 minutes", category: "CAT II"}
+      V-244553: {title: "Ignore IPv4 ICMP redirects", category: "CAT II"}
+      V-284947: {title: "Enable IPv4 reverse-path filtering on new interfaces", category: "CAT II"}
 
     _stig_staged_dir: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout }}"
 
@@ -4358,6 +4451,7 @@
             MAX_CHECKLIST_BYTES = 64 * 1024 * 1024
             STATUSES = {"open", "notafinding", "notapplicable", "notreviewed"}
             SEVERITY_CATEGORIES = {"high": "CAT I", "medium": "CAT II", "low": "CAT III"}
+            CATEGORY_TAGS = {"CAT I": "cat1", "CAT II": "cat2", "CAT III": "cat3"}
             FINDING = re.compile(r"V-\d+")
             RHEL8 = re.compile(r"\b(?:red hat enterprise linux|rhel) 8\b")
             ChecklistFileIdentity = namedtuple("ChecklistFileIdentity", "device inode size modified_ns")
@@ -4829,18 +4923,22 @@
             def preview_lines(selection, targets, preview):
                 run_tags = set(preview["run_tags"])
                 run_id_tags = {tag.upper() for tag in run_tags}
+                run_category_tags = {tag.lower() for tag in run_tags}
                 skip_tags = set(preview["skip_tags"])
                 skip_id_tags = {tag.upper() for tag in skip_tags}
-                skip_group_tags = {tag.lower() for tag in skip_tags}
+                skip_named_tags = {tag.lower() for tag in skip_tags}
                 if preview["skip_network"]:
-                    skip_group_tags.add("network")
+                    skip_named_tags.add("network")
+                run_all = bool(run_tags.intersection({"all", "tagged"}))
+                skip_all = bool(skip_tags.intersection({"all", "tagged"}))
+                finding_tags = {ident: CATEGORY_TAGS.get(finding["category"])
+                                for ident, finding in preview["findings"].items()}
                 allowed = {
                     ident for group, ids in preview["rule_groups"].items()
-                    if group not in skip_group_tags
-                    and not skip_tags.intersection({"all", "tagged"})
+                    if not skip_all and group not in skip_named_tags
                     for ident in ids
-                    if (run_tags.intersection({"all", "tagged"}) or group in run_tags or ident in run_id_tags)
-                    and ident not in skip_id_tags
+                    if (run_all or group in run_tags or ident in run_id_tags or finding_tags.get(ident) in run_category_tags)
+                    and ident not in skip_id_tags and finding_tags.get(ident) not in skip_named_tags
                 }
                 by_finding = defaultdict(list)
                 unmatched = []
@@ -5963,18 +6061,21 @@
     - name: Identify selected findings excluded by the run options
       ansible.builtin.set_fact:
         stig_tag_scope: "{{ _stig_tag_scope }}"
+        stig_tag_explicit_ids: "{{ _stig_run_ids if _stig_tag_scope else [] }}"
         stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
       vars:
         _stig_run_tags: "{{ ansible_run_tags | default(['all']) }}"
         _stig_run_ids: "{{ _stig_run_tags | map('upper') | select('match', '^V-[0-9]+$') | list }}"
+        _stig_run_categories: "{{ _stig_run_tags | map('lower') | list | intersect(_stig_category_ids | list) }}"
+        _stig_named_scopes: "{{ _stig_rule_groups | combine(_stig_category_ids) }}"
         _stig_tag_scope: >-
-          {{ ((_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_run_tags)
+          {{ ((_stig_named_scopes | dict2items | selectattr('key', 'in', _stig_run_tags + _stig_run_categories)
                 | map(attribute='value') | flatten) + _stig_run_ids) | unique | list
-             if _stig_run_ids and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
+             if (_stig_run_ids or _stig_run_categories) and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
         _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
         _stig_excluded_ids: >-
           {{ (_stig_skip_tags | map('upper') | list) +
-             (_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_skip_tags)
+             (_stig_named_scopes | dict2items | selectattr('key', 'in', _stig_skip_tags)
                | map(attribute='value') | flatten) +
              (_stig_network_ids if stig_skip_network | bool else []) +
              (_stig_enabled_ids | difference(_stig_tag_scope) if _stig_tag_scope else []) }}
@@ -6095,82 +6196,7 @@
   gather_facts: false
   become: false
   vars:
-    # Titles and categories match the RHEL 8 V2R9 entries in FINDINGS.md.
-    _stig_finding_metadata: &stig_finding_metadata
-      V-230224: {title: "Disk Encryption for Data at Rest", category: "CAT I"}
-      V-244541: {title: "Reject null passwords in password-auth", category: "CAT I"}
-      V-268322: {title: "Reject null passwords in system-auth", category: "CAT I"}
-      V-230251: {title: "Restrict SSH server MACs", category: "CAT I"}
-      V-230252: {title: "Restrict SSH server ciphers", category: "CAT I"}
-      V-230264: {title: "Verify signatures of packages from repositories", category: "CAT I"}
-      V-272482: {title: "Restrict SSH client MACs", category: "CAT I"}
-      V-272483: {title: "Restrict SSH client ciphers", category: "CAT I"}
-      V-288829: {title: "Use approved OpenSSL cryptography", category: "CAT I"}
-      V-230329: {title: "Disable unattended graphical logon", category: "CAT I"}
-      V-230530: {title: "Disable the graphical Ctrl-Alt-Delete binding", category: "CAT I"}
-      V-230233: {title: "Set sufficient shadow password hashing rounds", category: "CAT II"}
-      V-230279: {title: "Clear freed memory", category: "CAT II"}
-      V-230301: {title: "Apply nodev to non-root local partitions", category: "CAT II"}
-      V-230479: {title: "Offload audit records", category: "CAT II"}
-      V-230503: {title: "Disable USB mass storage", category: "CAT II"}
-      V-244546: {title: "Enforce an application allowlist with final deny-all", category: "CAT II"}
-      V-257258: {title: "End idle user sessions on RHEL 8.7 or newer", category: "CAT II"}
-      V-272484: {title: "Elevate sudo into the approved SELinux context", category: "CAT II"}
-      V-274877: {title: "Audit privileged cron changes", category: "CAT II"}
-      V-279929: {title: "Exit idle interactive command shells", category: "CAT II"}
-      V-230287: {title: "Restrict SSH private host key permissions", category: "CAT II"}
-      V-230376: {title: "Limit smart-card cached authentication to one day", category: "CAT II"}
-      V-244528: {title: "Disable unapproved SSH GSSAPI authentication", category: "CAT II"}
-      V-244533: {title: "Enable pam_faillock in system-auth", category: "CAT II"}
-      V-244534: {title: "Enable pam_faillock in password-auth", category: "CAT II"}
-      V-230271: {title: "Require a password for privilege escalation", category: "CAT II"}
-      V-230229: {title: "Validate PKI certificate chains", category: "CAT II"}
-      V-230274: {title: "Check MFA certificate revocation status", category: "CAT II"}
-      V-230372: {title: "Use smart-card MFA for interactive accounts", category: "CAT II"}
-      V-230471: {title: "Restrict who can change audit policy", category: "CAT II"}
-      V-230484: {title: "Synchronize against approved time sources", category: "CAT II"}
-      V-230504: {title: "Use firewall deny-by-default with exceptions", category: "CAT II"}
-      V-251713: {title: "Enable the password complexity module in system-auth", category: "CAT II"}
-      V-288831: {title: "Audit successful and unsuccessful useradd usage", category: "CAT II"}
-      V-230327: {title: "Ensure local files have valid group owners", category: "CAT II"}
-      V-244544: {title: "Run a host firewall", category: "CAT II"}
-      V-230326: {title: "Ensure local files have valid user owners", category: "CAT II"}
-      V-250317: {title: "Disable IPv4 forwarding unless a router", category: "CAT II"}
-      V-230243: {title: "Set the sticky bit on public directories", category: "CAT II"}
-      V-244531: {title: "Restrict interactive home directory contents to 0750 or less", category: "CAT II"}
-      V-230257: {title: "Prevent group or world writes to system commands", category: "CAT II"}
-      V-244545: {title: "Enable fapolicyd", category: "CAT II"}
-      V-230302: {title: "Prevent execution on filesystems containing user homes", category: "CAT II"}
-      V-230316: {title: "Configure redundant DNS resolvers", category: "CAT II"}
-      V-230318: {title: "Use approved owners for world-writable directories", category: "CAT II"}
-      V-230319: {title: "Use approved groups for world-writable directories", category: "CAT II"}
-      V-230322: {title: "Group-own each local interactive home by the owner's primary group", category: "CAT II"}
-      V-230351: {title: "Lock the session when the smart card is removed", category: "CAT II"}
-      V-230492: {title: "Prevent packages from being installed from EPEL", category: "CAT II"}
-      V-230560: {title: "Keep iprutils only where mission essential", category: "CAT II"}
-      V-230561: {title: "Keep tuned only where mission essential", category: "CAT II"}
-      V-244519: {title: "Show the required graphical login banner", category: "CAT II"}
-      V-244532: {title: "Group-own local interactive home contents by groups the owner belongs to", category: "CAT II"}
-      V-244536: {title: "Hide the user list at graphical login", category: "CAT II"}
-      V-251718: {title: "Use a text default target unless graphical boot is approved", category: "CAT II"}
-      V-230494: {title: "Disable ATM", category: "CAT III"}
-      V-230495: {title: "Disable CAN", category: "CAT III"}
-      V-230496: {title: "Disable SCTP", category: "CAT III"}
-      V-230497: {title: "Disable TIPC", category: "CAT III"}
-      V-230498: {title: "Disable cramfs mounts", category: "CAT III"}
-      V-230499: {title: "Disable IEEE 1394 FireWire", category: "CAT III"}
-      V-230223: {title: "Use the systemwide FIPS cryptographic policy", category: "CAT I"}
-      V-230234: {title: "Require UEFI GRUB maintenance authentication", category: "CAT I"}
-      V-288830: {title: "Make sshd inherit the systemwide crypto policy", category: "CAT I"}
-      V-230226: {title: "Set the approved graphical logon notice text", category: "CAT II"}
-      V-230306: {title: "Prevent execution on imported NFS filesystems", category: "CAT II"}
-      V-230307: {title: "Ignore special devices on imported NFS filesystems", category: "CAT II"}
-      V-230308: {title: "Ignore setuid and setgid bits on imported NFS filesystems", category: "CAT II"}
-      V-230352: {title: "Lock idle GNOME sessions within 10 minutes", category: "CAT II"}
-      V-230524: {title: "Block unauthorized USB peripherals", category: "CAT II"}
-      V-244525: {title: "Close unresponsive SSH sessions within 10 minutes", category: "CAT II"}
-      V-244553: {title: "Ignore IPv4 ICMP redirects", category: "CAT II"}
-      V-284947: {title: "Enable IPv4 reverse-path filtering on new interfaces", category: "CAT II"}
+    _stig_finding_metadata: *stig_finding_metadata
     # Count completion only for messages that explicitly confirm the playbook's check.
     # Any new or unrecognized message falls into Needs review.
     _stig_completion_patterns:
@@ -6258,7 +6284,7 @@
               {%- set _ = report.targets.append({'label': label, 'switches': target.stig_run_enabled,
                     'results': target.stig_status, 'skipped': target.stig_skipped_by_operator,
                     'checklist': checklist, 'changed': target.stig_changed_rules | default([]), 'scope': scope,
-                    'requested': requested,
+                    'requested': requested, 'explicit_ids': target.stig_tag_explicit_ids | default(requested),
                     'totals': {'fixed': 0, 'planned': 0, 'satisfied': 0, 'skipped': 0, 'review': 0}}) -%}
               {%- set report.ids = report.ids + ids -%}
               {%- if target._stig_reboot_complete | default(false) | bool -%}
@@ -6326,7 +6352,7 @@
                 {%- endif -%}
                 {%- set _ = target.totals.update({bucket: target.totals[bucket] + 1}) -%}
               {%- endif -%}
-              {%- set finding.relevant = finding.relevant or outcome is not none or id in target.requested -%}
+              {%- set finding.relevant = finding.relevant or outcome is not none or id in target.explicit_ids -%}
               {%- if id in target.switches or outcome is not none -%}
                 {%- set message = outcome if outcome is not none
                       else 'Outside Open checklist selection' if target.checklist else 'Skipped by switch' -%}
@@ -6456,7 +6482,6 @@
   strategy: linear
   vars:
     <<: *stig_standalone_vars
-    _stig_finding_metadata: *stig_finding_metadata
   tasks:
     - name: Preflight the checklist preview location on the Ansible controller
       block: *stig_report_preflight

@@ -201,12 +201,28 @@ _stig_rule_groups:
          V-230274, V-230372, V-230271, V-272484]
   system: [V-230351, V-230492, V-230560, V-230561, V-244519, V-244536, V-251718, V-230226, V-230352, V-230524]
 
-# Omit skipped IDs from the task tags so they cannot suppress sibling findings in a shared group.
+# Use the same categories as the STIG report and checklist preview.
+_stig_category_ids: |-
+  {%- set tags = {} -%}
+  {%- for tag, category in {'cat1': 'CAT I', 'cat2': 'CAT II', 'cat3': 'CAT III'}.items() -%}
+    {%- set ids = _stig_finding_metadata | dict2items | selectattr('value.category', 'equalto', category)
+          | map(attribute='key') | list -%}
+    {%- set _ = tags.update({tag: ids}) -%}
+  {%- endfor -%}
+  {{- tags -}}
+
+# Omit skipped finding and category tags so Ansible does not suppress sibling findings in a shared group.
 _stig_rule_tags: |-
-  {%- set skipped = ansible_skip_tags | default([]) | map('upper') | list -%}
+  {%- set skipped = ansible_skip_tags | default([]) | map('lower') | list -%}
+  {%- set requested = ansible_run_tags | default([]) -%}
   {%- set tags = {} -%}
   {%- for group, ids in _stig_rule_groups.items() -%}
-    {%- set available = ids | reject('in', skipped) | list -%}
-    {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list)}) -%}
+    {%- set available = ids | reject('in', skipped | map('upper') | list) | list -%}
+    {%- set categories = [] -%}
+    {%- for tag, category_ids in _stig_category_ids.items()
+        if tag not in skipped and (available | intersect(category_ids) | length > 0) -%}
+      {%- set _ = categories.extend([tag] + (requested | select('match', '(?i)^' ~ tag ~ '$') | list)) -%}
+    {%- endfor -%}
+    {%- set _ = tags.update({group: [group] + available + (available | map('lower') | list) + categories}) -%}
   {%- endfor -%}
   {{- tags -}}

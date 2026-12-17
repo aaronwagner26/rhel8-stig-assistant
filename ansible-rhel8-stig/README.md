@@ -65,6 +65,15 @@ Each selected finding appears once, under the IPs that selected it. A target wit
 
 ## Run or skip specific findings
 
+Use `--tags cat1`, `--tags cat2`, or `--tags cat3` to limit a run to CAT I, II, or III findings. With `stig_ckl_dir`, the playbook first matches the checklist for each host and selects its eligible Open findings. The category tag then narrows that selection. The same category tags work with a single checklist, an explicit checklist map, and the controller-only checklist preview.
+
+```bash
+ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \
+  -e 'stig_ckl_dir=/secure/checklists' --tags cat2 --check
+```
+
+Use `--tags cat1,cat2` to include both categories. If you combine category, task-group, or V-number tags, a finding is in scope when it matches any requested tag. `--skip-tags cat3` excludes CAT III findings, including when another requested tag would include them. Without a checklist, the configured switches still control which findings can run.
+
 Use `--tags V-230494` to run one finding, or pass several IDs as a comma-separated list. Group tags and V-number tags can be combined. In a V-number-tagged run, the report shows the requested findings and any explicitly requested groups. Checklist selection, configured switches, and per-finding prerequisites still apply. Add `--check` to see the findings and proposed changes in the normal `stig-check` report. The playbook prints the saved report path after a successful run.
 
 ```bash

@@ -132,18 +132,21 @@
 - name: Identify selected findings excluded by the run options
   ansible.builtin.set_fact:
     stig_tag_scope: "{{ _stig_tag_scope }}"
+    stig_tag_explicit_ids: "{{ _stig_run_ids if _stig_tag_scope else [] }}"
     stig_skipped_by_operator: "{{ _stig_excluded_ids | intersect(_stig_enabled_ids) | sort }}"
   vars:
     _stig_run_tags: "{{ ansible_run_tags | default(['all']) }}"
     _stig_run_ids: "{{ _stig_run_tags | map('upper') | select('match', '^V-[0-9]+$') | list }}"
+    _stig_run_categories: "{{ _stig_run_tags | map('lower') | list | intersect(_stig_category_ids | list) }}"
+    _stig_named_scopes: "{{ _stig_rule_groups | combine(_stig_category_ids) }}"
     _stig_tag_scope: >-
-      {{ ((_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_run_tags)
+      {{ ((_stig_named_scopes | dict2items | selectattr('key', 'in', _stig_run_tags + _stig_run_categories)
             | map(attribute='value') | flatten) + _stig_run_ids) | unique | list
-         if _stig_run_ids and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
+         if (_stig_run_ids or _stig_run_categories) and not (_stig_run_tags | intersect(['all', 'tagged'])) else [] }}
     _stig_skip_tags: "{{ ansible_skip_tags | default([]) | map('lower') | list }}"
     _stig_excluded_ids: >-
       {{ (_stig_skip_tags | map('upper') | list) +
-         (_stig_rule_groups | dict2items | selectattr('key', 'in', _stig_skip_tags)
+         (_stig_named_scopes | dict2items | selectattr('key', 'in', _stig_skip_tags)
            | map(attribute='value') | flatten) +
          (_stig_network_ids if stig_skip_network | bool else []) +
          (_stig_enabled_ids | difference(_stig_tag_scope) if _stig_tag_scope else []) }}

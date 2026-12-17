@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 MAX_CHECKLIST_BYTES = 64 * 1024 * 1024
 STATUSES = {"open", "notafinding", "notapplicable", "notreviewed"}
 SEVERITY_CATEGORIES = {"high": "CAT I", "medium": "CAT II", "low": "CAT III"}
+CATEGORY_TAGS = {"CAT I": "cat1", "CAT II": "cat2", "CAT III": "cat3"}
 FINDING = re.compile(r"V-\d+")
 RHEL8 = re.compile(r"\b(?:red hat enterprise linux|rhel) 8\b")
 ChecklistFileIdentity = namedtuple("ChecklistFileIdentity", "device inode size modified_ns")
@@ -486,18 +487,22 @@ def select(options):
 def preview_lines(selection, targets, preview):
     run_tags = set(preview["run_tags"])
     run_id_tags = {tag.upper() for tag in run_tags}
+    run_category_tags = {tag.lower() for tag in run_tags}
     skip_tags = set(preview["skip_tags"])
     skip_id_tags = {tag.upper() for tag in skip_tags}
-    skip_group_tags = {tag.lower() for tag in skip_tags}
+    skip_named_tags = {tag.lower() for tag in skip_tags}
     if preview["skip_network"]:
-        skip_group_tags.add("network")
+        skip_named_tags.add("network")
+    run_all = bool(run_tags.intersection({"all", "tagged"}))
+    skip_all = bool(skip_tags.intersection({"all", "tagged"}))
+    finding_tags = {ident: CATEGORY_TAGS.get(finding["category"])
+                    for ident, finding in preview["findings"].items()}
     allowed = {
         ident for group, ids in preview["rule_groups"].items()
-        if group not in skip_group_tags
-        and not skip_tags.intersection({"all", "tagged"})
+        if not skip_all and group not in skip_named_tags
         for ident in ids
-        if (run_tags.intersection({"all", "tagged"}) or group in run_tags or ident in run_id_tags)
-        and ident not in skip_id_tags
+        if (run_all or group in run_tags or ident in run_id_tags or finding_tags.get(ident) in run_category_tags)
+        and ident not in skip_id_tags and finding_tags.get(ident) not in skip_named_tags
     }
     by_finding = defaultdict(list)
     unmatched = []
