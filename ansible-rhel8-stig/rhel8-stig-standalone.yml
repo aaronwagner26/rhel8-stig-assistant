@@ -1937,8 +1937,8 @@
                   {%- set message = status.rstrip('.') ~ ' - ' ~ title ~ (' — ' ~ details if separator else '') -%}
                 {%- endif -%}
                 {%- set status_prefix = '%-19s' | format('[' ~ status_label ~ ']') -%}
-                {%- set _ = report.lines.append(status_prefix ~ ' ' ~ id ~ ' [' ~ severity ~ '] [' ~
-                      (labels | join(', ')) ~ '] — ' ~ message) -%}
+                {%- set _ = report.lines.append(status_prefix ~ ' ' ~ id ~ ' [' ~ severity ~ '] — ' ~
+                      message ~ ' — [' ~ (labels | join(', ')) ~ ']') -%}
               {%- endfor -%}
             {%- endif -%}
           {%- endfor -%}
