@@ -4100,7 +4100,7 @@
               loop: "{{ _stig_prompt_family.fields | default([]) }}"
               loop_control:
                 loop_var: _stig_prompt_field
-                label: "{{ _stig_prompt_field.text.split('\n')[0] }}"
+                label: "{{ _stig_prompt_field.text.splitlines()[0] }}"
               when:
                 - _stig_prompt_choice == 'prepare'
                 - _stig_prompt_scope.user_input | default('') | trim | length > 0
@@ -6903,6 +6903,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
             ansible_become: false
             _stig_guided_program: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout ~ '/files/guided_remediation.py' }}"
+            _stig_prompt_newline: "\n"
             _stig_guided_input_names:
               - stig_repo_files
               - stig_sshd_restart_reviewed
@@ -6990,7 +6991,7 @@
                 prompt: |-
                   Choose how to start
 
-                  {{ _stig_guided_plan.lines | join('\n') }}
+                  {{ _stig_guided_plan.lines | join(_stig_prompt_newline) }}
                   {{ 'This run is in check mode. Answers are used to preview changes.' if ansible_check_mode else 'The playbook will show the plan before applying any guided changes.' }}
 
                     1. Keep configured values and ask only for what is missing.
@@ -7057,7 +7058,7 @@
                 prompt: |-
                   Guided plan for this run
 
-                  {{ _stig_guided_result.lines | join('\n') | indent(2, true) }}
+                  {{ _stig_guided_result.lines | join(_stig_prompt_newline) | indent(2, true) }}
 
                   {{ 'Type yes to confirm this plan for a dry run. No changes will be made.' if ansible_check_mode else 'Type yes to apply this plan to the listed hosts.' }}
                   Press Enter to keep only the automatic fixes in this run.

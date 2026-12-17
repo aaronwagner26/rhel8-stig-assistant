@@ -442,7 +442,7 @@
                     rmtree(root)
                     raise
             print(root)
-          - f384e832320b595c294176f878038d1420344d6375308c0c741e604af37d7e06
+          - 2c85a67b1855b2c6458717fcb9c1466c503c571e1d85cdce85920b72a0009ede
         stdin: "{{ _stig_role_payload }}"
       register: _stig_staged_role
       delegate_to: localhost
@@ -1516,22 +1516,22 @@
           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
-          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
+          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
@@ -1591,7 +1591,7 @@
           dGlvbmFsX3N5c3RlbS55bWxQSwECFAAUAAAACAAAACEA/y8sf5ECAACWCQAADwAAAAAAAAAAAAAApIEdLAEAdGFza3MvYXVkaXQu
           eW1sUEsBAhQAFAAAAAgAAAAhAGLlktUzBQAAQBEAAA4AAAAAAAAAAAAAAKSB2y4BAHRhc2tzL2F1dGgueW1sUEsBAhQAFAAAAAgA
           AAAhAHsGx9xpAQAAgAMAABMAAAAAAAAAAAAAAKSBOjQBAHRhc2tzL2ZhcG9saWN5ZC55bWxQSwECFAAUAAAACAAAACEAbIpKfgIB
-          AAAAAgAAFgAAAAAAAAAAAAAApIHUNQEAdGFza3MvZ3VpZGVkX2ZpZWxkLnltbFBLAQIUABQAAAAIAAAAIQA+4KtAAwQAADQMAAAX
+          AAAAAgAAFgAAAAAAAAAAAAAApIHUNQEAdGFza3MvZ3VpZGVkX2ZpZWxkLnltbFBLAQIUABQAAAAIAAAAIQA7kJKgAwQAADUMAAAX
           AAAAAAAAAAAAAACkgQo3AQB0YXNrcy9ndWlkZWRfcHJvbXB0LnltbFBLAQIUABQAAAAIAAAAIQDyZfiDMQEAAOsDAAAOAAAAAAAA
           AAAAAACkgUI7AQB0YXNrcy9tYWluLnltbFBLAQIUABQAAAAIAAAAIQCP7CAs5gIAAGkLAAARAAAAAAAAAAAAAACkgZ88AQB0YXNr
           cy9uZXR3b3JrLnltbFBLAQIUABQAAAAIAAAAIQA66O+khgQAAM4RAAASAAAAAAAAAAAAAACkgbQ/AQB0YXNrcy9wbGF0Zm9ybS55
@@ -1689,6 +1689,7 @@
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
             ansible_become: false
             _stig_guided_program: "{{ hostvars[ansible_play_hosts_all[0]]._stig_staged_role.stdout ~ '/files/guided_remediation.py' }}"
+            _stig_prompt_newline: "\n"
             _stig_guided_input_names:
               - stig_repo_files
               - stig_sshd_restart_reviewed
@@ -1776,7 +1777,7 @@
                 prompt: |-
                   Choose how to start
 
-                  {{ _stig_guided_plan.lines | join('\n') }}
+                  {{ _stig_guided_plan.lines | join(_stig_prompt_newline) }}
                   {{ 'This run is in check mode. Answers are used to preview changes.' if ansible_check_mode else 'The playbook will show the plan before applying any guided changes.' }}
 
                     1. Keep configured values and ask only for what is missing.
@@ -1843,7 +1844,7 @@
                 prompt: |-
                   Guided plan for this run
 
-                  {{ _stig_guided_result.lines | join('\n') | indent(2, true) }}
+                  {{ _stig_guided_result.lines | join(_stig_prompt_newline) | indent(2, true) }}
 
                   {{ 'Type yes to confirm this plan for a dry run. No changes will be made.' if ansible_check_mode else 'Type yes to apply this plan to the listed hosts.' }}
                   Press Enter to keep only the automatic fixes in this run.

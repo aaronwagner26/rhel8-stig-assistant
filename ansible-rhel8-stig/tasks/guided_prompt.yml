@@ -56,7 +56,7 @@
   loop: "{{ _stig_prompt_family.fields | default([]) }}"
   loop_control:
     loop_var: _stig_prompt_field
-    label: "{{ _stig_prompt_field.text.split('\n')[0] }}"
+    label: "{{ _stig_prompt_field.text.splitlines()[0] }}"
   when:
     - _stig_prompt_choice == 'prepare'
     - _stig_prompt_scope.user_input | default('') | trim | length > 0
