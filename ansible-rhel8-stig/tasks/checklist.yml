@@ -215,7 +215,7 @@
                (_stig_guided_plan.missing_prompts | default([]) if _stig_guided_choice == 'keep' else []) }}
           loop_control:
             loop_var: _stig_prompt_family
-            label: "{{ _stig_prompt_family.title | default('Shared setting') }}"
+            label: "{{ (_stig_prompt_family.ids | join(', ')) ~ ' — ' ~ _stig_prompt_family.title }}"
 
         - name: Apply input precedence and validate the grouped plan
           ansible.builtin.command:

@@ -89,7 +89,7 @@ To exclude individual findings, pass a comma-separated list such as `--skip-tags
 
 Set `stig_cat2_mode=safe` to run the automatic CAT II set against matching Open checklist findings. This set covers V-230233, V-230471, V-274877, V-288831, and V-244536 where applicable. An immutable audit configuration may require a separate approved reboot to load staged rules. The existing task checks still apply.
 
-Set `stig_cat2_mode=guided` to include the automatic set and answer questions on the controller before any target changes. The first menu lets you retain usable configured values and answer what's missing, review settings, run automatic fixes only, or cancel. Each question describes the proposed change, what to verify before approving it, and the eligible IPs. Press Enter at the decision prompt to skip that item. Choose **Keep** to use a configured value and **Prepare** to enter values or request the displayed change for review.
+Set `stig_cat2_mode=guided` to include the automatic set and answer questions on the controller before any target changes. The first menu lets you retain usable configured values and answer what's missing, review settings, run automatic fixes only, or cancel. Each guided task header shows the STIG ID or the IDs that share its setting. The question describes the proposed change, what to verify before approving it, and the eligible IPs. Press Enter at the decision prompt to skip that item. Choose **Keep** to use a configured value and **Prepare** to enter values or request the displayed change for review.
 
 ```bash
 ansible-playbook -i inventory.yml rhel8-stig-standalone-readable.yml \

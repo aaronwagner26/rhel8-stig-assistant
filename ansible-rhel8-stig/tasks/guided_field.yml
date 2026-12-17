@@ -1,7 +1,9 @@
 ---
-- name: Ask for the setting in plain language
+- name: "{{ _stig_prompt_field.ids | join(', ') }} — enter the requested value"
   ansible.builtin.pause:
     prompt: |-
+      {{ _stig_prompt_field.ids | join(', ') }}
+
       {{ _stig_prompt_field.text }}
 
       Your value (Enter keeps the current setting):

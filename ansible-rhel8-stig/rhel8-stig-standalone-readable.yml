@@ -4025,9 +4025,11 @@
                 main()
           tasks/guided_field.yml: !unsafe |
             ---
-            - name: Ask for the setting in plain language
+            - name: "{{ _stig_prompt_field.ids | join(', ') }} — enter the requested value"
               ansible.builtin.pause:
                 prompt: |-
+                  {{ _stig_prompt_field.ids | join(', ') }}
+
                   {{ _stig_prompt_field.text }}
 
                   Your value (Enter keeps the current setting):
@@ -4043,7 +4045,7 @@
               tags: [always]
           tasks/guided_prompt.yml: !unsafe |
             ---
-            - name: Ask how to handle this item on the eligible hosts
+            - name: "{{ _stig_prompt_family.ids | join(', ') }} — choose whether to include this change"
               ansible.builtin.pause:
                 prompt: |-
                   Guided CAT input
@@ -4072,11 +4074,12 @@
               no_log: true
               tags: [always]
 
-            - name: Ask which eligible hosts should receive this choice
+            - name: "{{ _stig_prompt_family.ids | join(', ') }} — choose the hosts for this change"
               ansible.builtin.pause:
                 prompt: |-
                   Which eligible hosts should use this choice?
                   {{ _stig_prompt_family.title | default('') }}
+                  {{ _stig_prompt_family.ids | join(', ') }}
                   {{ ('Eligible hosts: ' ~ (_stig_prompt_family.hosts | join(', '))) | wordwrap(76) if _stig_prompt_family.hosts | default([]) else '' }}
 
                     all                         Every eligible host listed for this item.
@@ -4100,7 +4103,7 @@
               loop: "{{ _stig_prompt_family.fields | default([]) }}"
               loop_control:
                 loop_var: _stig_prompt_field
-                label: "{{ _stig_prompt_field.text.splitlines()[0] }}"
+                label: "{{ (_stig_prompt_field.ids | join(', ')) ~ ' — ' ~ _stig_prompt_field.text.splitlines()[0] }}"
               when:
                 - _stig_prompt_choice == 'prepare'
                 - _stig_prompt_scope.user_input | default('') | trim | length > 0
@@ -5510,15 +5513,18 @@
             def prompt_for(key, record, hosts, targets, groups, configured):
                 configured = configured_values(configured, record)
                 selected = {rule for rules in hosts.values() for rule in rules}
-                fields = [input_prompt(name, record.example[name], configured.get(name)) for name in fields_for(record, selected)]
+                ids = sorted(selected)
+                fields = [dict(input_prompt(name, record.example[name], configured.get(name)),
+                               ids=sorted(SCOPED_INPUTS.get(name, selected).intersection(selected)))
+                          for name in fields_for(record, selected)]
                 current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured[name]))
                            for name in fields_for(record, selected) if configured.get(name) not in (None, "", [], {})]
                 host_labels = [endpoint_label(host, targets) for host in sorted(hosts)]
                 eligible_groups = [name for name, members in sorted(groups.items())
                                    if name not in {"all", "ungrouped"} and set(members).intersection(hosts)]
-                return {"key": key, "title": record.title, "fields": fields, "hosts": host_labels, "groups": eligible_groups,
+                return {"key": key, "title": record.title, "ids": ids, "fields": fields, "hosts": host_labels, "groups": eligible_groups,
                         "text": "\n\n".join(part for part in (
-                    "What changes\n" + fill("{} — {}".format(record.title, ", ".join(sorted(selected))), width=84),
+                    "What changes\n" + fill("{} — {}".format(record.title, ", ".join(ids)), width=84),
                     "Before you approve\n" + fill(record.note, width=84) if record.note else "",
                     "Affected IPs ({})\n{}".format(len(hosts), fill(", ".join(host_labels), width=84)),
                     "Configured values\n" + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current) if current else "",
@@ -7030,7 +7036,7 @@
                    (_stig_guided_plan.missing_prompts | default([]) if _stig_guided_choice == 'keep' else []) }}
               loop_control:
                 loop_var: _stig_prompt_family
-                label: "{{ _stig_prompt_family.title | default('Shared setting') }}"
+                label: "{{ (_stig_prompt_family.ids | join(', ')) ~ ' — ' ~ _stig_prompt_family.title }}"
 
             - name: Apply input precedence and validate the grouped plan
               ansible.builtin.command:

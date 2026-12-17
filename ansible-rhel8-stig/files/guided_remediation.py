@@ -280,15 +280,18 @@ def input_prompt(key, example, current):
 def prompt_for(key, record, hosts, targets, groups, configured):
     configured = configured_values(configured, record)
     selected = {rule for rules in hosts.values() for rule in rules}
-    fields = [input_prompt(name, record.example[name], configured.get(name)) for name in fields_for(record, selected)]
+    ids = sorted(selected)
+    fields = [dict(input_prompt(name, record.example[name], configured.get(name)),
+                   ids=sorted(SCOPED_INPUTS.get(name, selected).intersection(selected)))
+              for name in fields_for(record, selected)]
     current = ["  {} — {}".format(INPUT_LABELS[name], display_value(name, configured[name]))
                for name in fields_for(record, selected) if configured.get(name) not in (None, "", [], {})]
     host_labels = [endpoint_label(host, targets) for host in sorted(hosts)]
     eligible_groups = [name for name, members in sorted(groups.items())
                        if name not in {"all", "ungrouped"} and set(members).intersection(hosts)]
-    return {"key": key, "title": record.title, "fields": fields, "hosts": host_labels, "groups": eligible_groups,
+    return {"key": key, "title": record.title, "ids": ids, "fields": fields, "hosts": host_labels, "groups": eligible_groups,
             "text": "\n\n".join(part for part in (
-        "What changes\n" + fill("{} — {}".format(record.title, ", ".join(sorted(selected))), width=84),
+        "What changes\n" + fill("{} — {}".format(record.title, ", ".join(ids)), width=84),
         "Before you approve\n" + fill(record.note, width=84) if record.note else "",
         "Affected IPs ({})\n{}".format(len(hosts), fill(", ".join(host_labels), width=84)),
         "Configured values\n" + "\n".join(fill(line, width=84, subsequent_indent="    ") for line in current) if current else "",
